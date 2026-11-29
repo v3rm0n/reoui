@@ -106,7 +106,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
         if request.url.path.startswith(("/api/", "/share/")):
-            response.headers["Cache-Control"] = "no-store"
+            if not (
+                request.url.path.startswith("/api/media/")
+                and response.status_code == 200
+                and "cache-control" in response.headers
+            ):
+                response.headers["Cache-Control"] = "no-store"
         if public_share or request.url.path.startswith("/share/"):
             response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
         return response
@@ -665,7 +670,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"start": begin, "end": finish, "lanes": list(lanes.values()), "bin_seconds": step}
 
     @app.api_route("/api/media/{rid}/{kind}", methods=["GET", "HEAD"])
-    def media(rid: str, kind: str, download: bool = False):
+    def media(rid: str, kind: str, download: bool = False, v: str | None = None):
         if kind not in ("original", "poster", "sprite", "proxy"):
             raise HTTPException(404)
         with connect(settings) as conn:
@@ -691,11 +696,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(404, "Media is unavailable or not prepared yet")
         except (OSError, ValueError):
             raise HTTPException(404, "Source is unavailable") from None
+        cache_header = "private, max-age=86400, immutable" if v else "private, max-age=3600"
         return FileResponse(
             path,
             media_type="image/jpeg" if kind in ("poster", "sprite") else "video/mp4",
             filename=row["filename"] if download else None,
-            headers={"Cache-Control": "private, max-age=3600"},
+            headers={"Cache-Control": cache_header},
         )
 
     @app.post("/api/index")
