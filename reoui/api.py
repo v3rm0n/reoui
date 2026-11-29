@@ -796,6 +796,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": cache_header},
         )
 
+    @app.get("/api/shares")
+    def all_shares():
+        now = time.time()
+        with connect(settings) as conn:
+            rows = conn.execute(
+                """SELECT s.id, s.recording_id, s.created_at, s.expires_at,
+                r.camera_id, r.filename, r.start, r.local_day, c.name AS camera_name
+                FROM recording_shares s
+                JOIN recordings r ON r.id = s.recording_id
+                JOIN cameras c ON c.id = r.camera_id
+                WHERE s.expires_at > ?
+                ORDER BY s.created_at DESC""",
+                (now,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @app.delete("/api/shares/{share_id}")
+    def revoke_share_by_id(share_id: str):
+        with connect(settings) as conn:
+            deleted = conn.execute("DELETE FROM recording_shares WHERE id=?", (share_id,)).rowcount
+        if not deleted:
+            raise HTTPException(404, "Share link not found")
+        return {"revoked": True}
+
     @app.post("/api/index")
     def index():
         return {"job": enqueue(settings, "scan", priority=10)}

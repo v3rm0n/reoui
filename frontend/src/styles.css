@@ -1066,6 +1066,61 @@ h1 {
   font-weight: 600;
 }
 
+.archive-span {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.camera-storage-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.camera-storage-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 0.88rem;
+  margin-bottom: 6px;
+}
+
+.camera-storage-head span {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.active-shares-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.active-share-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.active-share-meta {
+  display: grid;
+  gap: 2px;
+  font-size: 0.88rem;
+}
+
+.active-share-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .raw-details {
   margin-top: 14px;
   border-top: 1px solid var(--border);

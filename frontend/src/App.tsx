@@ -713,7 +713,26 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
             </Suspense>
           ) : view === 'status' ? (
             <>
-              <StatusView status={status} scanning={scanning} onScan={triggerScan} />
+              <StatusView
+                status={status}
+                cameras={cameras}
+                timezone={timezone}
+                scanning={scanning}
+                onScan={triggerScan}
+                onOpenClip={(rid, camId, clipDay) => {
+                  setView('archive');
+                  setCamera(camId);
+                  if (clipDay) {
+                    followingLatestDay.current = false;
+                    setDayPinned(true);
+                    setDay(clipDay);
+                  }
+                  setTimeRange(null);
+                  setSelectedId(rid);
+                }}
+                onError={setError}
+                onTell={tell}
+              />
               <details className="connection-details">
                 <summary>
                   <span>Camera connections &amp; metadata</span>
@@ -1839,7 +1858,53 @@ function CameraRawMetadata({cameraId, label}: {cameraId: string; label: string})
   );
 }
 
-function StatusView({status, scanning, onScan}: {status: Status | null; scanning: boolean; onScan: () => void}) {
+type ActiveShareSummary = {
+  id: string;
+  recording_id: string;
+  camera_id: string;
+  camera_name: string;
+  filename: string;
+  start: number | null;
+  local_day: string | null;
+  created_at: number;
+  expires_at: number;
+};
+
+function StatusView({
+  status,
+  cameras,
+  timezone,
+  scanning,
+  onScan,
+  onOpenClip,
+  onError,
+  onTell,
+}: {
+  status: Status | null;
+  cameras: Camera[];
+  timezone: string;
+  scanning: boolean;
+  onScan: () => void;
+  onOpenClip: (recordingId: string, cameraId: string, day: string | null) => void;
+  onError: (message: string) => void;
+  onTell: (message: string) => void;
+}) {
+  const [shares, setShares] = useState<ActiveShareSummary[]>([]);
+  const [sharesLoaded, setSharesLoaded] = useState(false);
+
+  const loadShares = useCallback(() => {
+    api<ActiveShareSummary[]>('/shares')
+      .then(list => {
+        setShares(list);
+        setSharesLoaded(true);
+      })
+      .catch(e => onError(e.message));
+  }, [onError]);
+
+  useEffect(() => {
+    loadShares();
+  }, [loadShares]);
+
   const stats = [
     ['Indexed recordings', status?.counts.recordings.toLocaleString() || '0', Film],
     ['Original recordings', bytes(status?.counts.bytes || 0), HardDrive],
@@ -1855,11 +1920,33 @@ function StatusView({status, scanning, onScan}: {status: Status | null; scanning
     ? `Camera history searched for ${recovery.searched_days} of ${recovery.total_days} camera-days${recovery.failed_days ? ` (${recovery.failed_days} failed)` : ''}. Older events may be unavailable after camera storage overwrites them.`
     : 'Older events may be unavailable after camera storage overwrites them. Uncertain matches stay unknown.';
 
+  const totalHours = status?.counts.seconds ? (status.counts.seconds / 3600).toFixed(1) : '0';
+  const spanLabel =
+    status?.counts.first_day && status?.counts.last_day
+      ? `${dayLabel(status.counts.first_day)} – ${dayLabel(status.counts.last_day)} · ${totalHours} hours across ${status.counts.cameras} ${status.counts.cameras === 1 ? 'camera' : 'cameras'}`
+      : null;
+
+  const totalCameraBytes = cameras.reduce((acc, c) => acc + c.bytes, 0) || 1;
+  const camerasBySize = [...cameras].sort((a, b) => b.bytes - a.bytes);
+
+  async function revokeShare(id: string) {
+    try {
+      await api(`/shares/${id}`, {method: 'DELETE'});
+      setShares(prev => prev.filter(s => s.id !== id));
+      onTell('Share link revoked.');
+    } catch (e) {
+      onError((e as Error).message);
+    }
+  }
+
   return (
     <>
       <div className="page-heading">
         <div className="heading-row">
-          <h1>Indexing &amp; storage</h1>
+          <div>
+            <h1>Indexing &amp; storage</h1>
+            {spanLabel && <p className="archive-span">{spanLabel}</p>}
+          </div>
           <button type="button" className="secondary" onClick={onScan}>
             <RefreshCw size={15} className={scanning ? 'spin' : ''} />
             {scanning ? 'Indexing…' : 'Scan archive'}
@@ -1909,12 +1996,23 @@ function StatusView({status, scanning, onScan}: {status: Status | null; scanning
             </div>
             <div>
               <dt>Latest scan</dt>
-              <dd>{scanStatusLabel(status?.scan.status)}</dd>
+              <dd>
+                {scanStatusLabel(status?.scan.status)}
+                {status?.scan.finished_at ? ` · ${relativeAge(status.scan.finished_at)}` : ''}
+              </dd>
             </div>
             <div>
               <dt>Files seen in scan</dt>
               <dd>{status?.scan.seen?.toLocaleString() || '0'}</dd>
             </div>
+            {(status?.scan.added !== undefined || status?.scan.changed !== undefined || status?.scan.missing !== undefined) && (
+              <div>
+                <dt>Last scan delta</dt>
+                <dd>
+                  +{status?.scan.added ?? 0} added · {status?.scan.changed ?? 0} changed · {status?.scan.missing ?? 0} missing
+                </dd>
+              </div>
+            )}
           </dl>
           {status?.scan.error && <p className="error-text">{status.scan.error}</p>}
         </section>
@@ -1940,10 +2038,82 @@ function StatusView({status, scanning, onScan}: {status: Status | null; scanning
               <dd>{status?.worker.online ? 'Running' : 'Offline'}</dd>
             </div>
             <div>
+              <dt>Active worker lanes</dt>
+              <dd>{status?.worker.active?.length ? status.worker.active.join(', ') : 'Idle'}</dd>
+            </div>
+            <div>
               <dt>Processing errors</dt>
               <dd>{status?.counts.errors || 0}</dd>
             </div>
           </dl>
+        </section>
+
+        {camerasBySize.length > 0 && (
+          <section className="status-card">
+            <h2>
+              <HardDrive size={17} />
+              Storage by camera
+            </h2>
+            <div className="camera-storage-list">
+              {camerasBySize.map(cam => {
+                const pct = cam.bytes > 0 ? Math.max(2, Math.round((cam.bytes / totalCameraBytes) * 100)) : 0;
+                return (
+                  <div className="camera-storage-row" key={cam.id}>
+                    <div className="camera-storage-head">
+                      <strong>{cam.name}</strong>
+                      <span>
+                        {bytes(cam.bytes)} · {cam.recordings.toLocaleString()} clips
+                      </span>
+                    </div>
+                    <div className="storage-meter">
+                      {pct > 0 && <span style={{width: `${pct}%`}} />}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        <section className="status-card">
+          <h2>
+            <LockKeyhole size={17} />
+            Active share links ({shares.length})
+          </h2>
+          {!sharesLoaded ? (
+            <p className="detail-help">Loading active shares…</p>
+          ) : shares.length === 0 ? (
+            <p className="detail-help">No active public share links across the archive.</p>
+          ) : (
+            <div className="active-shares-list">
+              {shares.map(share => (
+                <div className="active-share-row" key={share.id}>
+                  <div className="active-share-meta">
+                    <strong>{share.camera_name}</strong>
+                    <span>
+                      {share.local_day ? dayLabel(share.local_day) : share.filename}
+                      {share.start ? ` · ${clock(share.start, timezone, true)}` : ''}
+                    </span>
+                    <span className="detail-help">
+                      Expires {new Date(share.expires_at * 1000).toLocaleString('en-GB', {timeZone: timezone})}
+                    </span>
+                  </div>
+                  <div className="active-share-actions">
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => onOpenClip(share.recording_id, share.camera_id, share.local_day)}
+                    >
+                      Open clip
+                    </button>
+                    <button type="button" className="secondary" onClick={() => revokeShare(share.id)}>
+                      Revoke
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     </>
