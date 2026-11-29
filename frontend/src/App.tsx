@@ -1165,68 +1165,71 @@ function DatePopover({
         }}
       />
       {open && (
-        <div className="date-popover" role="dialog" aria-label="Choose recording date">
-          <div className="date-popover-head">
-            <button type="button" className="icon-button" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
-              <ChevronLeft size={16} />
-            </button>
-            <strong>{monthLabel}</strong>
-            <button type="button" className="icon-button" aria-label="Next month" onClick={() => shiftMonth(1)}>
-              <ChevronRight size={16} />
-            </button>
-          </div>
-          <div className="date-weekdays" aria-hidden="true">
-            {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(w => (
-              <span key={w}>{w}</span>
-            ))}
-          </div>
-          <div className="date-grid">
-            {cells.map((iso, idx) => {
-              if (!iso) return <span key={`empty-${idx}`} />;
-              const count = countsByDay.get(iso) || 0;
-              const isSelected = iso === day;
-              return (
+        <>
+          <div className="date-popover-scrim" aria-hidden="true" onClick={() => setOpen(false)} />
+          <div className="date-popover" role="dialog" aria-label="Choose recording date">
+            <div className="date-popover-head">
+              <button type="button" className="icon-button" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
+                <ChevronLeft size={16} />
+              </button>
+              <strong>{monthLabel}</strong>
+              <button type="button" className="icon-button" aria-label="Next month" onClick={() => shiftMonth(1)}>
+                <ChevronRight size={16} />
+              </button>
+            </div>
+            <div className="date-weekdays" aria-hidden="true">
+              {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(w => (
+                <span key={w}>{w}</span>
+              ))}
+            </div>
+            <div className="date-grid">
+              {cells.map((iso, idx) => {
+                if (!iso) return <span key={`empty-${idx}`} />;
+                const count = countsByDay.get(iso) || 0;
+                const isSelected = iso === day;
+                return (
+                  <button
+                    type="button"
+                    key={iso}
+                    className={`date-cell ${count > 0 ? 'has-clips' : ''} ${isSelected ? 'selected' : ''}`}
+                    title={count > 0 ? `${dayLabel(iso)}: ${count} recordings` : `${dayLabel(iso)}: no recordings`}
+                    onClick={() => {
+                      onSelect(iso);
+                      setOpen(false);
+                    }}
+                  >
+                    <span>{Number(iso.slice(8, 10))}</span>
+                    {count > 0 && <em className="date-cell-count">{count > 99 ? '99+' : count}</em>}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="date-popover-foot">
+              {latestDay && (
                 <button
                   type="button"
-                  key={iso}
-                  className={`date-cell ${count > 0 ? 'has-clips' : ''} ${isSelected ? 'selected' : ''}`}
-                  title={count > 0 ? `${dayLabel(iso)}: ${count} recordings` : `${dayLabel(iso)}: no recordings`}
+                  className="text-button"
                   onClick={() => {
-                    onSelect(iso);
+                    onSelect(latestDay);
                     setOpen(false);
                   }}
                 >
-                  <span>{Number(iso.slice(8, 10))}</span>
-                  {count > 0 && <em className="date-cell-count">{count > 99 ? '99+' : count}</em>}
+                  Jump to latest
                 </button>
-              );
-            })}
-          </div>
-          <div className="date-popover-foot">
-            {latestDay && (
+              )}
               <button
                 type="button"
                 className="text-button"
                 onClick={() => {
-                  onSelect(latestDay);
+                  onSelect('');
                   setOpen(false);
                 }}
               >
-                Jump to latest
+                All dates
               </button>
-            )}
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => {
-                onSelect('');
-                setOpen(false);
-              }}
-            >
-              All dates
-            </button>
+            </div>
           </div>
-        </div>
+        </>
       )}
     </div>
   );
@@ -1805,7 +1808,7 @@ function Player({
           </button>
           <button
             type="button"
-            className="icon-button"
+            className="icon-button shortcuts-button"
             aria-label="Keyboard shortcuts"
             title="Keyboard shortcuts (?)"
             onClick={onToggleShortcuts}
