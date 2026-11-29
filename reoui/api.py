@@ -43,6 +43,76 @@ class Mapping(BaseModel):
     archive_camera_id: str
 
 
+def summarize_camera_metadata(raw: dict) -> dict:
+    host = raw.get("host") if isinstance(raw.get("host"), dict) else {}
+    channel = raw.get("channel") if isinstance(raw.get("channel"), dict) else {}
+    coverage = raw.get("coverage") if isinstance(raw.get("coverage"), dict) else {}
+    dev = host.get("GetDevInfo", {}).get("DevInfo", {}) if isinstance(host.get("GetDevInfo"), dict) else {}
+    net_port = host.get("GetNetPort", {}).get("NetPort", {}) if isinstance(host.get("GetNetPort"), dict) else {}
+    local_link = (
+        host.get("GetLocalLink", {}).get("LocalLink", {}) if isinstance(host.get("GetLocalLink"), dict) else {}
+    )
+    wifi = host.get("GetWifiSignal", {}) if isinstance(host.get("GetWifiSignal"), dict) else {}
+    hdd_list = host.get("GetHddInfo", {}).get("HddInfo", []) if isinstance(host.get("GetHddInfo"), dict) else []
+    hdd = []
+    if isinstance(hdd_list, list):
+        for entry in hdd_list:
+            if not isinstance(entry, dict):
+                continue
+            hdd.append(
+                {
+                    "capacity_mb": entry.get("capacity"),
+                    "size_mb": entry.get("size"),
+                    "mount": bool(entry.get("mount")),
+                    "format": bool(entry.get("format")),
+                    "storage_type": entry.get("storageType"),
+                }
+            )
+    clock_drift_seconds = None
+    captured_at = raw.get("captured_at")
+    time_block = host.get("GetTime", {}) if isinstance(host.get("GetTime"), dict) else {}
+    t = time_block.get("Time") if isinstance(time_block.get("Time"), dict) else None
+    if isinstance(captured_at, (int, float)) and isinstance(t, dict):
+        try:
+            from reolink_aio.typings import Reolink_timezone
+
+            tz = Reolink_timezone.create_or_get(time_block)
+            cam_dt = datetime(
+                int(t["year"]),
+                int(t["mon"]),
+                int(t["day"]),
+                int(t["hour"]),
+                int(t["min"]),
+                int(t["sec"]),
+                tzinfo=tz,
+            )
+            clock_drift_seconds = round(cam_dt.timestamp() - captured_at, 1)
+        except (KeyError, ValueError, TypeError):
+            pass
+    battery = (
+        channel.get("GetBatteryInfo", {}).get("Battery", {})
+        if isinstance(channel.get("GetBatteryInfo"), dict)
+        else {}
+    )
+    rtsp_enable = net_port.get("rtspEnable")
+    return {
+        "has_metadata": bool(host),
+        "captured_at": captured_at,
+        "model": dev.get("model"),
+        "firm_ver": dev.get("firmVer"),
+        "hard_ver": dev.get("hardVer"),
+        "rtsp_enabled": bool(rtsp_enable == 1) if rtsp_enable is not None else None,
+        "rtsp_port": net_port.get("rtspPort"),
+        "link_type": local_link.get("activeLink"),
+        "wifi_signal": wifi.get("wifiSignal"),
+        "hdd": hdd,
+        "clock_drift_seconds": clock_drift_seconds,
+        "battery_percent": battery.get("batteryPercent"),
+        "coverage_collected": sum(1 for v in coverage.values() if v == "collected"),
+        "coverage_total": len(coverage),
+    }
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     initialize(settings)
@@ -415,7 +485,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
 
     @app.get("/api/cameras")
-    def cameras():
+    def cameras(include_metadata: bool = False):
         with connect(settings) as conn:
             rows = conn.execute("""SELECT c.*,COUNT(r.id) AS recordings,MAX(r.start) AS latest,
                 COALESCE(SUM(r.size),0) AS bytes FROM cameras c
@@ -425,9 +495,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for row in rows:
                 item = dict(row)
                 item.pop("color", None)  # Legacy catalogs may still have this column.
-                item["metadata"] = json.loads(item["metadata"])
+                raw_meta = json.loads(item.pop("metadata") or "{}")
+                item["summary"] = summarize_camera_metadata(raw_meta)
+                if include_metadata:
+                    item["metadata"] = raw_meta
                 result.append(item)
             return result
+
+    @app.get("/api/cameras/{camera_id}")
+    def camera_detail(camera_id: str):
+        with connect(settings) as conn:
+            row = conn.execute(
+                """SELECT c.*,COUNT(r.id) AS recordings,MAX(r.start) AS latest,
+                COALESCE(SUM(r.size),0) AS bytes FROM cameras c
+                LEFT JOIN recordings r ON c.id=r.camera_id AND r.available=1
+                WHERE c.id=? GROUP BY c.id""",
+                (camera_id,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Camera not found")
+            item = dict(row)
+            item.pop("color", None)
+            raw_meta = json.loads(item["metadata"] or "{}")
+            item["metadata"] = raw_meta
+            item["summary"] = summarize_camera_metadata(raw_meta)
+            return item
 
     @app.post("/api/cameras/{camera_id}/mapping")
     def mapping(camera_id: str, body: Mapping):

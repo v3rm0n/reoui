@@ -11,10 +11,34 @@ export type Recording = {
   event_recovery_status?: string;
   jobs?: {kind: string; status: string; error: string | null}[];
 };
+export type CameraHdd = {
+  capacity_mb?: number | null;
+  size_mb?: number | null;
+  mount?: boolean;
+  format?: boolean;
+  storage_type?: number | null;
+};
+export type CameraSummary = {
+  has_metadata?: boolean;
+  captured_at?: number | null;
+  model?: string | null;
+  firm_ver?: string | null;
+  hard_ver?: string | null;
+  rtsp_enabled?: boolean | null;
+  rtsp_port?: number | null;
+  link_type?: string | null;
+  wifi_signal?: number | null;
+  hdd?: CameraHdd[];
+  clock_drift_seconds?: number | null;
+  battery_percent?: number | null;
+  coverage_collected?: number;
+  coverage_total?: number;
+};
 export type Camera = {
   id: string; name: string; device_host: string | null; folder: string | null;
-  status: string; recordings: number; bytes: number; last_seen: number | null;
-  metadata: { captured_at?: number; coverage?: Record<string,string>;
+  status: string; recordings: number; bytes: number; latest: number | null; last_seen: number | null;
+  summary?: CameraSummary;
+  metadata?: { captured_at?: number; coverage?: Record<string,string>;
     host?: {GetDevInfo?: {DevInfo?: {model?: string; firmVer?: string; hardVer?: string}}};
     channel?: Record<string,unknown>;
   };

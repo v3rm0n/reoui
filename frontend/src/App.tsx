@@ -272,8 +272,17 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
 
   useEffect(() => {
     loadStatus();
-    const timer = setInterval(loadStatus, 5000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      if (!document.hidden) loadStatus();
+    }, 5000);
+    const onVisibility = () => {
+      if (!document.hidden) loadStatus();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [loadStatus]);
 
   useEffect(() => {
@@ -368,19 +377,45 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
       return;
     }
     let canceled = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const needsPolling = (r: Recording) =>
+      r.status === 'pending' ||
+      r.status === 'processing' ||
+      r.event_recovery_status === 'pending' ||
+      (r.jobs || []).some(j => j.status === 'queued' || j.status === 'running');
+    const stopPolling = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
     const load = () =>
       api<Recording>(`/recordings/${id}`)
         .then(r => {
-          if (!canceled) setSelected(r);
+          if (canceled) return;
+          setSelected(r);
+          if (needsPolling(r)) {
+            if (timer === null) {
+              timer = setInterval(() => {
+                if (!document.hidden) load();
+              }, 5000);
+            }
+          } else {
+            stopPolling();
+          }
         })
         .catch(e => {
           if (!canceled) setError(e.message);
         });
     load();
-    const timer = setInterval(load, 5000);
+    const onVisibility = () => {
+      if (!document.hidden && timer !== null) load();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       canceled = true;
-      clearInterval(timer);
+      stopPolling();
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [isArchiveView, selectedId, page.items[0]?.id, refresh]);
 
@@ -1469,12 +1504,12 @@ function Details({
                 Collected {new Date(camera.last_seen * 1000).toLocaleString('en-GB', {timeZone: timezone})}
               </p>
             )}
-            {camera?.metadata.host ? (
+            {camera?.summary?.has_metadata ? (
               <>
                 <dl className="metadata-list">
                   <div>
                     <dt>Model</dt>
-                    <dd>{camera.metadata.host.GetDevInfo?.DevInfo?.model || 'Unknown'}</dd>
+                    <dd>{camera.summary.model || 'Unknown'}</dd>
                   </div>
                   <div>
                     <dt>Address</dt>
@@ -1485,13 +1520,7 @@ function Details({
                     <dd>{cameraStatusLabel(camera.status)}</dd>
                   </div>
                 </dl>
-                <details className="raw-details">
-                  <summary>
-                    <span>All collected metadata</span>
-                    <ChevronDown size={14} />
-                  </summary>
-                  <pre>{JSON.stringify(camera.metadata, null, 2)}</pre>
-                </details>
+                <CameraRawMetadata cameraId={camera.id} label="All collected metadata" />
               </>
             ) : (
               <div className="device-empty">
@@ -1580,7 +1609,7 @@ function CamerasView({
             </span>
           </div>
           <h2>{camera.name}</h2>
-          <p>{camera.metadata.host?.GetDevInfo?.DevInfo?.model || camera.device_host || 'Local recording source'}</p>
+          <p>{camera.summary?.model || camera.device_host || 'Local recording source'}</p>
           <dl className="metadata-list">
             <div>
               <dt>Recordings</dt>
@@ -1596,7 +1625,7 @@ function CamerasView({
             </div>
             <div>
               <dt>Metadata reads</dt>
-              <dd>{Object.values(camera.metadata.coverage || {}).filter(v => v === 'collected').length} collected</dd>
+              <dd>{camera.summary?.coverage_collected ?? 0} collected</dd>
             </div>
           </dl>
           {camera.device_host && !camera.folder && folders.length > 0 && (
@@ -1627,16 +1656,56 @@ function CamerasView({
               </select>
             </label>
           )}
-          <details className="raw-details">
-            <summary>
-              <span>Metadata and coverage</span>
-              <ChevronDown size={14} />
-            </summary>
-            <pre>{JSON.stringify(camera.metadata, null, 2)}</pre>
-          </details>
+          <CameraRawMetadata cameraId={camera.id} label="Metadata and coverage" />
         </section>
       ))}
     </div>
+  );
+}
+
+function CameraRawMetadata({cameraId, label}: {cameraId: string; label: string}) {
+  const [open, setOpen] = useState(false);
+  const [metadata, setMetadata] = useState<unknown>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setMetadata(null);
+    setError('');
+  }, [cameraId]);
+
+  useEffect(() => {
+    if (!open || metadata !== null || loading) return;
+    let canceled = false;
+    setLoading(true);
+    api<Camera>(`/cameras/${cameraId}`)
+      .then(cam => {
+        if (!canceled) {
+          setMetadata(cam.metadata ?? {});
+          setLoading(false);
+        }
+      })
+      .catch(err => {
+        if (!canceled) {
+          setError(err.message);
+          setLoading(false);
+        }
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [open, cameraId, metadata, loading]);
+
+  return (
+    <details className="raw-details" onToggle={e => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+      <summary>
+        <span>{label}</span>
+        <ChevronDown size={14} />
+      </summary>
+      {loading && <p className="detail-help">Loading metadata…</p>}
+      {error && <p className="error-text">{error}</p>}
+      {metadata !== null && <pre>{JSON.stringify(metadata, null, 2)}</pre>}
+    </details>
   );
 }
 
