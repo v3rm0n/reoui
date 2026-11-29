@@ -38,13 +38,15 @@ def live_file(settings, camera_id, generation, filename):
     return path
 
 
-def live_command(config, camera, output):
+def live_command(config, camera, output, stream: str = "sub"):
+    if stream not in ("sub", "main"):
+        raise ValueError("Invalid stream quality")
     ports = json.loads(camera["metadata"]).get("host", {}).get("GetNetPort", {}).get("NetPort", {})
     if ports.get("rtspEnable") != 1:
         raise ValueError("RTSP is not enabled on this camera; no settings were changed")
     channel = int(camera["channel"]) + 1
     port = int(ports.get("rtspPort", 554))
-    url = f"rtsp://{quote(config['username'], safe='')}:{quote(config['password'], safe='')}@{config['host']}:{port}/Preview_{channel:02d}_sub"
+    url = f"rtsp://{quote(config['username'], safe='')}:{quote(config['password'], safe='')}@{config['host']}:{port}/Preview_{channel:02d}_{stream}"
     return [
         "ffmpeg",
         "-hide_banner",
@@ -181,7 +183,7 @@ class LiveManager:
     def stop(self, cid, status="stopped", error=None):
         entry = self.processes.pop(cid, None)
         if entry:
-            process, output, _ = entry
+            process, output, *_ = entry
             if process.poll() is None:
                 process.kill()
             process.wait(timeout=3)
@@ -195,7 +197,7 @@ class LiveManager:
         with connect(self.settings) as conn:
             if conn.execute("SELECT 1 FROM live_viewers WHERE expires_at<? LIMIT 1", (now,)).fetchone():
                 conn.execute("DELETE FROM live_viewers WHERE expires_at<?", (now,))
-            rows = conn.execute("""SELECT c.*,s.status AS live_status FROM cameras c
+            rows = conn.execute("""SELECT c.*,s.status AS live_status,s.stream AS live_stream FROM cameras c
                 JOIN live_streams s ON s.camera_id=c.id
                 WHERE EXISTS(SELECT 1 FROM live_viewers v WHERE v.camera_id=c.id) LIMIT 5""").fetchall()
         wanted = {r["id"]: r for r in rows}
@@ -203,7 +205,11 @@ class LiveManager:
             if cid not in wanted:
                 self.stop(cid)
                 continue
-            process, output, started = self.processes[cid]
+            process, output, started, active_stream = self.processes[cid]
+            desired_stream = wanted[cid]["live_stream"] or "sub"
+            if active_stream != desired_stream:
+                self.stop(cid, "pending")
+                continue
             playlist = output / "index.m3u8"
             modified = playlist.stat().st_mtime if playlist.exists() else started
             if process.poll() is not None or now - modified > 30:
@@ -230,12 +236,13 @@ class LiveManager:
                 generation = uuid.uuid4().hex[:16]
                 output = live_file(self.settings, cid, generation, "index.m3u8").parent
                 output.mkdir(parents=True, exist_ok=True)
-                command = live_command(config, camera, output)
+                stream = camera["live_stream"] if camera["live_stream"] in ("sub", "main") else "sub"
+                command = live_command(config, camera, output, stream=stream)
                 # Discard stderr: ffmpeg failures can echo the credential-bearing input URL.
                 process = subprocess.Popen(
                     command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                 )
-                self.processes[cid] = (process, output, now)
+                self.processes[cid] = (process, output, now, stream)
                 self.state(cid, "starting", generation=generation)
             except Exception:
                 self.state(

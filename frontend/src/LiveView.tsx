@@ -1,22 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { Camera as CameraIcon, Film, LoaderCircle, Play, RefreshCw, Square, Volume2, VolumeX } from 'lucide-react';
-import { api } from './api';
+import { api, relativeAge } from './api';
 import type { Camera } from './api';
 
-type LiveStatus = { status: string; error: string | null; playlist: string | null };
+type LiveStatus = { status: string; error: string | null; playlist: string | null; stream?: string };
 
 export function LiveView({cameras, onRecordings}: {cameras: Camera[]; onRecordings: (id: string) => void}) {
   const connected = cameras.filter(c => c.device_host);
+  const [autoRefreshSeconds, setAutoRefreshSeconds] = useState(0);
+
   return (
     <>
       <div className="page-heading">
-        <h1>Live view</h1>
+        <div className="heading-row">
+          <h1>Live view</h1>
+          {connected.length > 0 && (
+            <label className="live-refresh-control">
+              <span>Auto-refresh snapshots</span>
+              <select
+                aria-label="Snapshot auto-refresh interval"
+                value={autoRefreshSeconds}
+                onChange={e => setAutoRefreshSeconds(Number(e.target.value))}
+              >
+                <option value={0}>Off</option>
+                <option value={30}>Every 30s</option>
+                <option value={60}>Every 60s</option>
+              </select>
+            </label>
+          )}
+        </div>
       </div>
       {connected.length > 0 ? (
         <div className="live-grid">
           {connected.map(c => (
-            <LiveCamera key={c.id} camera={c} onRecordings={() => onRecordings(c.id)} />
+            <LiveCamera
+              key={c.id}
+              camera={c}
+              autoRefreshSeconds={autoRefreshSeconds}
+              onRecordings={() => onRecordings(c.id)}
+            />
           ))}
         </div>
       ) : (
@@ -30,8 +53,17 @@ export function LiveView({cameras, onRecordings}: {cameras: Camera[]; onRecordin
   );
 }
 
-function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () => void}) {
+function LiveCamera({
+  camera,
+  autoRefreshSeconds,
+  onRecordings,
+}: {
+  camera: Camera;
+  autoRefreshSeconds: number;
+  onRecordings: () => void;
+}) {
   const [watching, setWatching] = useState(false);
+  const [stream, setStream] = useState<'sub' | 'main'>('sub');
   const [error, setError] = useState('');
   const [playlist, setPlaylist] = useState('');
   const [playing, setPlaying] = useState(false);
@@ -45,8 +77,26 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
   const [snapshotError, setSnapshotError] = useState('');
   const [snapshotRefresh, setSnapshotRefresh] = useState(0);
 
+  const rtspDisabled = camera.summary?.rtsp_enabled === false;
+  const statusBadgeLabel = rtspDisabled
+    ? 'RTSP disabled'
+    : camera.status === 'online'
+      ? 'Online'
+      : camera.status === 'unreachable'
+        ? 'Unreachable'
+        : 'Pending';
+  const statusBadgeClass = rtspDisabled || camera.status === 'unreachable' ? 'warn' : camera.status === 'online' ? 'ok' : '';
+
   useEffect(() => {
-    if (watching) return;
+    if (watching || rtspDisabled || autoRefreshSeconds <= 0) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) setSnapshotRefresh(n => n + 1);
+    }, autoRefreshSeconds * 1000);
+    return () => clearInterval(timer);
+  }, [watching, rtspDisabled, autoRefreshSeconds]);
+
+  useEffect(() => {
+    if (watching || rtspDisabled) return;
     let canceled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = Date.now() + 22000;
@@ -91,7 +141,7 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
       canceled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [camera.id, watching, snapshotRefresh]);
+  }, [camera.id, watching, rtspDisabled, snapshotRefresh]);
 
   useEffect(() => {
     if (!watching) return;
@@ -112,7 +162,7 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
       }
     };
 
-    api<{viewer: string}>(`/live/${camera.id}`, {method: 'POST'})
+    api<{viewer: string}>(`/live/${camera.id}?stream=${stream}`, {method: 'POST'})
       .then(r => {
         viewer = r.viewer;
         if (canceled) release();
@@ -154,7 +204,7 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
       document.removeEventListener('visibilitychange', hidden);
       release();
     };
-  }, [watching, camera.id]);
+  }, [watching, camera.id, stream]);
 
   useEffect(() => {
     const element = video.current;
@@ -191,11 +241,17 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
   return (
     <section className="live-card">
       <div className="live-card-heading">
-        <h2>{camera.name}</h2>
+        <div>
+          <h2>{camera.name}</h2>
+          <div className="live-camera-meta">
+            <span className={`live-status-pill ${statusBadgeClass}`}>{statusBadgeLabel}</span>
+            {camera.last_seen && <span>Seen {relativeAge(camera.last_seen)}</span>}
+          </div>
+        </div>
         {watching && (
           <span className={`live-badge ${playing ? 'is-live' : ''}`}>
             <span className="live-dot" aria-hidden="true" />
-            {playing ? 'LIVE' : 'CONNECTING'}
+            {playing ? `LIVE · ${stream.toUpperCase()}` : 'CONNECTING'}
           </span>
         )}
       </div>
@@ -214,7 +270,7 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
             {!playing && (
               <div className="live-overlay">
                 <LoaderCircle className="spin" size={24} />
-                <span>Connecting to camera…</span>
+                <span>Connecting to camera ({stream} stream)…</span>
               </div>
             )}
           </>
@@ -222,6 +278,7 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
           <button
             type="button"
             className="live-placeholder"
+            disabled={rtspDisabled}
             onClick={() => setWatching(true)}
             aria-label={`Watch ${camera.name} live`}
           >
@@ -238,12 +295,16 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
             ) : (
               <CameraIcon size={34} />
             )}
-            <span className="snapshot-play">
-              <Play size={15} fill="currentColor" />
-              Watch live
-            </span>
+            {!rtspDisabled && (
+              <span className="snapshot-play">
+                <Play size={15} fill="currentColor" />
+                Watch live
+              </span>
+            )}
             <span className="snapshot-caption">
-              {snapshotLoading ? (
+              {rtspDisabled ? (
+                'RTSP disabled on camera'
+              ) : snapshotLoading ? (
                 <>
                   <LoaderCircle className="spin" size={13} />
                   Capturing snapshot…
@@ -257,7 +318,12 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
           </button>
         )}
       </div>
-      {!watching && snapshotError && (
+      {rtspDisabled && (
+        <p className="detail-help live-error" role="status">
+          RTSP is disabled on this camera. Enable RTSP in the camera settings to stream live.
+        </p>
+      )}
+      {!watching && !rtspDisabled && snapshotError && (
         <p className="error-text live-error" role="status">
           {snapshotError}
         </p>
@@ -288,13 +354,33 @@ function LiveCamera({camera, onRecordings}: {camera: Camera; onRecordings: () =>
           <button
             type="button"
             className="icon-button"
-            disabled={snapshotLoading}
+            disabled={snapshotLoading || rtspDisabled}
             aria-label={`Refresh ${camera.name} snapshot`}
             title="Refresh snapshot"
             onClick={() => setSnapshotRefresh(n => n + 1)}
           >
             <RefreshCw size={17} className={snapshotLoading ? 'spin' : ''} />
           </button>
+        )}
+        {!rtspDisabled && (
+          <div className="stream-toggle" role="group" aria-label={`Stream quality for ${camera.name}`}>
+            <button
+              type="button"
+              className={stream === 'sub' ? 'active' : ''}
+              aria-pressed={stream === 'sub'}
+              onClick={() => setStream('sub')}
+            >
+              Sub
+            </button>
+            <button
+              type="button"
+              className={stream === 'main' ? 'active' : ''}
+              aria-pressed={stream === 'main'}
+              onClick={() => setStream('main')}
+            >
+              Main
+            </button>
+          </div>
         )}
         <button type="button" className="text-button" onClick={onRecordings}>
           <Film size={15} />

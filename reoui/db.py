@@ -86,7 +86,8 @@ CREATE INDEX IF NOT EXISTS shares_recording ON recording_shares(recording_id);
 CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS live_streams(
  camera_id TEXT PRIMARY KEY REFERENCES cameras(id) ON DELETE CASCADE,
- status TEXT NOT NULL DEFAULT 'pending', generation TEXT, error TEXT
+ status TEXT NOT NULL DEFAULT 'pending', generation TEXT, error TEXT,
+ stream TEXT NOT NULL DEFAULT 'sub'
 );
 CREATE TABLE IF NOT EXISTS live_snapshots(
  camera_id TEXT PRIMARY KEY REFERENCES cameras(id) ON DELETE CASCADE,
@@ -130,6 +131,9 @@ def initialize(settings: Settings) -> None:
         version = conn.execute("SELECT version FROM schema_version").fetchone()[0]
         if version != 1:
             raise RuntimeError("Unsupported database version; restore or migrate before starting")
+        live_cols = {row[1] for row in conn.execute("PRAGMA table_info(live_streams)").fetchall()}
+        if "stream" not in live_cols:
+            conn.execute("ALTER TABLE live_streams ADD COLUMN stream TEXT NOT NULL DEFAULT 'sub'")
 
 
 def set_state(settings: Settings, key: str, value: Any) -> None:

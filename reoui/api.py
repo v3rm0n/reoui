@@ -197,7 +197,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"authenticated": authorized(request), "auth_required": bool(settings.auth_token)}
 
     @app.post("/api/live/{camera_id}")
-    def start_live(camera_id: str):
+    def start_live(camera_id: str, stream: str = Query("sub")):
+        if stream not in ("sub", "main"):
+            raise HTTPException(422, "Stream must be 'sub' or 'main'")
         now = time.time()
         with connect(settings) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -223,13 +225,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if camera_id not in active and len(active) >= 5:
                 raise HTTPException(429, "Five cameras are already streaming")
             conn.execute(
-                """INSERT INTO live_streams(camera_id) VALUES(?) ON CONFLICT(camera_id)
-                DO UPDATE SET status=CASE WHEN status IN ('error','stopped') THEN 'pending' ELSE status END,error=NULL""",
-                (camera_id,),
+                """INSERT INTO live_streams(camera_id,stream) VALUES(?,?) ON CONFLICT(camera_id)
+                DO UPDATE SET
+                  status=CASE WHEN status IN ('error','stopped') OR stream!=excluded.stream THEN 'pending' ELSE status END,
+                  stream=excluded.stream,
+                  error=NULL""",
+                (camera_id, stream),
             )
             viewer = uuid.uuid4().hex
             conn.execute("INSERT INTO live_viewers VALUES(?,?,?)", (viewer, camera_id, now + LEASE_SECONDS))
-        return {"viewer": viewer}
+        return {"viewer": viewer, "stream": stream}
 
     @app.post("/api/snapshots/{camera_id}")
     def request_snapshot(camera_id: str):
