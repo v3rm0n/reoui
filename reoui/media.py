@@ -14,6 +14,7 @@ from PIL import Image
 
 from .config import Settings, archive_file
 from .db import connect
+from .file_version import same_file_version
 
 SUFFIX = {"poster": "poster.jpg", "sprite": "sprite.jpg", "proxy": "playback.mp4"}
 
@@ -106,7 +107,7 @@ def publish(settings: Settings, rid: str, kind: str, temporary: Path) -> None:
 
 def assert_unchanged(path: Path, row) -> None:
     stat = path.stat()
-    if stat.st_size != row["size"] or stat.st_mtime != row["mtime"]:
+    if not same_file_version(stat, row["size"], row["mtime"]):
         raise ValueError("Recording changed during processing; rescan after the copy finishes")
 
 

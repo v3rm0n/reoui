@@ -13,6 +13,7 @@ from reolink_aio.typings import parse_file_name
 
 from .config import Settings
 from .db import connect, set_state
+from .file_version import same_file_version
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".h264", ".h265", ".264", ".265"}
 
@@ -210,7 +211,7 @@ def save_batch(settings: Settings, batch: list, scan_id: str) -> tuple[int, int]
             )
             rid = identifier(relative)
             previous = conn.execute("SELECT size,mtime FROM recordings WHERE id=?", (rid,)).fetchone()
-            if previous and previous[0] == stat.st_size and previous[1] == stat.st_mtime:
+            if previous and same_file_version(stat, previous[0], previous[1]):
                 conn.execute("UPDATE recordings SET last_scan=?,available=1 WHERE id=?", (scan_id, rid))
                 continue
             if previous:
