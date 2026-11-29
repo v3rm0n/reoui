@@ -894,7 +894,11 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
                     >
                       {type ? eventIcon(type, 14) : <LayoutGrid size={14} />}
                       {type ? labels[type] : 'All recordings'}
-                      {count !== undefined && <span className="filter-count">{count}</span>}
+                      {count !== undefined && (
+                        <span className="filter-count" aria-hidden="true">
+                          {count}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1467,7 +1471,7 @@ function RecordingCard({
           </button>
           <div className="card-actions">
             {r.note.trim() && (
-              <span className="card-note-indicator" title={r.note.trim()} aria-label="Has note">
+              <span className="card-note-indicator" title={r.note.trim()} aria-hidden="true">
                 <StickyNote size={13} />
               </span>
             )}
