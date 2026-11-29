@@ -547,9 +547,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         bookmarked: bool,
         time_start: int | None,
         time_end: int | None,
+        has_note: bool = False,
     ):
         clauses = ["r.bookmarked=1" if bookmarked else "r.available=1"]
         params: list = []
+        if has_note:
+            clauses.append("r.note!=''")
         if camera:
             clauses.append("r.camera_id=?")
             params.append(camera)
@@ -596,12 +599,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         event: str | None = None,
         q: str | None = Query(None, max_length=200),
         bookmarked: bool = False,
+        has_note: bool = False,
         time_start: int | None = Query(None, ge=0),
         time_end: int | None = Query(None, ge=0),
         cursor: str | None = None,
         limit: int = Query(36, ge=1, le=100),
     ):
-        clauses, params = filters(camera, day, event, q, bookmarked, time_start, time_end)
+        clauses, params = filters(camera, day, event, q, bookmarked, time_start, time_end, has_note)
+        base_clauses, base_params = (
+            filters(camera, day, None, q, bookmarked, time_start, time_end, has_note)
+            if cursor is None
+            else (None, None)
+        )
         if cursor:
             try:
                 stamp, rid = json.loads(base64.urlsafe_b64decode(cursor))
@@ -625,7 +634,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 next_cursor = base64.urlsafe_b64encode(
                     json.dumps([last["start"] or last["mtime"], last["id"]]).encode()
                 ).decode()
-            return {"items": items, "next_cursor": next_cursor}
+            result: dict = {"items": items, "next_cursor": next_cursor}
+            if cursor is None and base_clauses is not None and base_params is not None:
+                result["total"] = conn.execute(
+                    f"SELECT COUNT(*) FROM recordings r JOIN cameras c ON c.id=r.camera_id WHERE {' AND '.join(clauses)}",
+                    params,
+                ).fetchone()[0]
+                base_where = " AND ".join(base_clauses)
+                all_count, unknown_count = conn.execute(
+                    f"SELECT COUNT(*), COALESCE(SUM(r.triggers_known=0),0) "
+                    f"FROM recordings r JOIN cameras c ON c.id=r.camera_id WHERE {base_where}",
+                    base_params,
+                ).fetchone()
+                event_counts: dict[str, int] = {"all": all_count, "unknown": unknown_count}
+                for kind, cnt in conn.execute(
+                    f"""SELECT t.kind, COUNT(DISTINCT r.id)
+                    FROM recordings r
+                    JOIN cameras c ON c.id=r.camera_id
+                    JOIN triggers t ON t.recording_id=r.id
+                    WHERE {base_where}
+                    GROUP BY t.kind""",
+                    base_params,
+                ):
+                    event_counts[kind] = cnt
+                result["event_counts"] = event_counts
+            return result
 
     @app.get("/api/recordings/{rid}")
     def recording(rid: str):
@@ -719,6 +752,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         event: str | None = None,
         q: str | None = Query(None, max_length=200),
         bookmarked: bool = False,
+        has_note: bool = False,
     ):
         try:
             date = Date.fromisoformat(day)
@@ -729,7 +763,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finish = datetime.combine(date + timedelta(days=1), Time.min, tz).timestamp()
         step = (finish - begin) / 96
         prev_day = (date - timedelta(days=1)).isoformat()
-        clauses, params = filters(camera, None, event, q, bookmarked, None, None)
+        clauses, params = filters(camera, None, event, q, bookmarked, None, None, has_note)
         clauses.append(
             "r.local_day IN (?,?) AND r.start>=? AND r.start<? AND COALESCE(r.end,r.start+COALESCE(r.duration,1))>?"
         )

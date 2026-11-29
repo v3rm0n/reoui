@@ -31,6 +31,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  StickyNote,
   Video,
   X,
 } from 'lucide-react';
@@ -241,6 +242,7 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
   const [day, setDay] = useState(initial.current.get('day') || '');
   const [dates, setDates] = useState<{day: string; count: number}[]>([]);
   const [event, setEvent] = useState(initial.current.get('event') || '');
+  const [hasNote, setHasNote] = useState(initial.current.get('has_note') === 'true');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState<Page>({items: [], next_cursor: null});
@@ -334,6 +336,7 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
     if (camera) p.set('camera', camera);
     if (day) p.set('day', day);
     if (event) p.set('event', event);
+    if (hasNote) p.set('has_note', 'true');
     if (query) p.set('q', query);
     if (view === 'bookmarks') p.set('bookmarked', 'true');
     if (day && timeRange && timeline) {
@@ -342,7 +345,7 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
       p.set('time_end', String(Math.round(timeline.start + timeRange.end * step)));
     }
     return p;
-  }, [camera, day, event, query, view, timeRange, timeline]);
+  }, [camera, day, event, hasNote, query, view, timeRange, timeline]);
 
   useEffect(() => {
     if (timeRange && !timeline) {
@@ -428,6 +431,7 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
     const p = new URLSearchParams({day});
     if (camera) p.set('camera', camera);
     if (event) p.set('event', event);
+    if (hasNote) p.set('has_note', 'true');
     if (query) p.set('q', query);
     if (view === 'bookmarks') p.set('bookmarked', 'true');
     api<Timeline>(`/timeline?${p}`)
@@ -780,12 +784,7 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
                   >
                     <ChevronLeft size={17} />
                   </button>
-                  <label className="date-picker">
-                    <CalendarDays size={16} />
-                    <span>{dayLabel(day)}</span>
-                    <input type="date" aria-label="Recording date" value={day} onChange={e => pinDay(e.target.value)} />
-                    <ChevronDown size={14} />
-                  </label>
+                  <DatePopover day={day} dates={dates} onSelect={pinDay} />
                   <button
                     type="button"
                     className="icon-button"
@@ -855,17 +854,35 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
               </div>
 
               <div className="event-filters">
-                {PRIMARY_EVENTS.map(type => (
-                  <button
-                    type="button"
-                    className={`event-filter ${event === type ? 'selected' : ''}`}
-                    key={type}
-                    onClick={() => changeEvent(type)}
-                  >
-                    {type ? eventIcon(type, 14) : <LayoutGrid size={14} />}
-                    {type ? labels[type] : 'All recordings'}
-                  </button>
-                ))}
+                {PRIMARY_EVENTS.map(type => {
+                  const countKey = type || 'all';
+                  const count = page.event_counts?.[countKey];
+                  return (
+                    <button
+                      type="button"
+                      className={`event-filter ${event === type ? 'selected' : ''}`}
+                      key={type}
+                      onClick={() => changeEvent(type)}
+                    >
+                      {type ? eventIcon(type, 14) : <LayoutGrid size={14} />}
+                      {type ? labels[type] : 'All recordings'}
+                      {count !== undefined && <span className="filter-count">{count}</span>}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className={`event-filter ${hasNote ? 'selected' : ''}`}
+                  aria-pressed={hasNote}
+                  onClick={() => {
+                    setHasNote(prev => !prev);
+                    setSelectedId('');
+                    setSelected(null);
+                  }}
+                >
+                  <StickyNote size={14} />
+                  Has note
+                </button>
                 <select
                   className={`event-select ${isExtraEvent ? 'active' : ''}`}
                   aria-label="More event filters"
@@ -873,12 +890,21 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
                   onChange={e => changeEvent(e.target.value)}
                 >
                   <option value="">More events</option>
-                  {extraEvents.map(k => (
-                    <option key={k} value={k}>
-                      {labels[k] || k}
-                    </option>
-                  ))}
+                  {extraEvents.map(k => {
+                    const count = page.event_counts?.[k];
+                    return (
+                      <option key={k} value={k}>
+                        {labels[k] || k}
+                        {count !== undefined ? ` (${count})` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
+                {page.total !== undefined && (
+                  <span className="filter-total" aria-live="polite">
+                    {page.total.toLocaleString()} {page.total === 1 ? 'clip' : 'clips'}
+                  </span>
+                )}
               </div>
 
               {!current && loading ? (
@@ -896,6 +922,7 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
                     pending={scanning}
                     clear={() => {
                       changeEvent('');
+                      setHasNote(false);
                       pinDay('');
                       setSearch('');
                       setQuery('');
@@ -987,6 +1014,153 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
         <div className="toast" role="status">
           <Check size={16} />
           {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DatePopover({
+  day,
+  dates,
+  onSelect,
+}: {
+  day: string;
+  dates: {day: string; count: number}[];
+  onSelect: (day: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const countsByDay = new Map(dates.map(d => [d.day, d.count]));
+  const latestDay = dates[0]?.day || '';
+  const initialIso = day || latestDay || new Date().toISOString().slice(0, 10);
+  const [month, setMonth] = useState(() => initialIso.slice(0, 7));
+
+  useEffect(() => {
+    if (day) setMonth(day.slice(0, 7));
+  }, [day]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const [yearNum, monthNum] = month.split('-').map(Number);
+  const firstOfMonth = new Date(Date.UTC(yearNum, monthNum - 1, 1));
+  const startOffset = (firstOfMonth.getUTCDay() + 6) % 7; // Monday = 0
+  const daysInMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+  const monthLabel = new Intl.DateTimeFormat('en-GB', {month: 'long', year: 'numeric', timeZone: 'UTC'}).format(
+    firstOfMonth,
+  );
+  const shiftMonth = (delta: number) => {
+    const next = new Date(Date.UTC(yearNum, monthNum - 1 + delta, 1));
+    setMonth(`${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}`);
+  };
+
+  const cells: (string | null)[] = [];
+  for (let i = 0; i < startOffset; i++) cells.push(null);
+  for (let d = 1; d <= daysInMonth; d++) {
+    cells.push(`${yearNum}-${String(monthNum).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+  }
+  const activeCount = day ? countsByDay.get(day) : undefined;
+
+  return (
+    <div className="date-popover-wrap" ref={containerRef}>
+      <button
+        type="button"
+        className="date-picker"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(prev => !prev)}
+      >
+        <CalendarDays size={16} />
+        <span>{dayLabel(day)}</span>
+        {activeCount !== undefined && <span className="date-day-count">{activeCount}</span>}
+        <ChevronDown size={14} />
+      </button>
+      <input
+        type="date"
+        className="sr-date-input"
+        aria-label="Recording date"
+        value={day}
+        onChange={e => {
+          onSelect(e.target.value);
+          setOpen(false);
+        }}
+      />
+      {open && (
+        <div className="date-popover" role="dialog" aria-label="Choose recording date">
+          <div className="date-popover-head">
+            <button type="button" className="icon-button" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
+              <ChevronLeft size={16} />
+            </button>
+            <strong>{monthLabel}</strong>
+            <button type="button" className="icon-button" aria-label="Next month" onClick={() => shiftMonth(1)}>
+              <ChevronRight size={16} />
+            </button>
+          </div>
+          <div className="date-weekdays" aria-hidden="true">
+            {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(w => (
+              <span key={w}>{w}</span>
+            ))}
+          </div>
+          <div className="date-grid">
+            {cells.map((iso, idx) => {
+              if (!iso) return <span key={`empty-${idx}`} />;
+              const count = countsByDay.get(iso) || 0;
+              const isSelected = iso === day;
+              return (
+                <button
+                  type="button"
+                  key={iso}
+                  className={`date-cell ${count > 0 ? 'has-clips' : ''} ${isSelected ? 'selected' : ''}`}
+                  title={count > 0 ? `${dayLabel(iso)}: ${count} recordings` : `${dayLabel(iso)}: no recordings`}
+                  onClick={() => {
+                    onSelect(iso);
+                    setOpen(false);
+                  }}
+                >
+                  <span>{Number(iso.slice(8, 10))}</span>
+                  {count > 0 && <em className="date-cell-count">{count > 99 ? '99+' : count}</em>}
+                </button>
+              );
+            })}
+          </div>
+          <div className="date-popover-foot">
+            {latestDay && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  onSelect(latestDay);
+                  setOpen(false);
+                }}
+              >
+                Jump to latest
+              </button>
+            )}
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                onSelect('');
+                setOpen(false);
+              }}
+            >
+              All dates
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -1202,16 +1376,23 @@ function RecordingCard({
           <button type="button" className="card-time" onClick={onChoose}>
             {clock(r.start, timezone, true)}
           </button>
-          <button
-            type="button"
-            className={`icon-button bookmark-button ${r.bookmarked ? 'saved' : ''}`}
-            aria-label={r.bookmarked ? 'Remove bookmark' : 'Bookmark recording'}
-            title={r.bookmarked ? 'Remove bookmark' : 'Bookmark recording'}
-            aria-pressed={r.bookmarked}
-            onClick={onBookmark}
-          >
-            <Bookmark size={15} fill={r.bookmarked ? 'currentColor' : 'none'} />
-          </button>
+          <div className="card-actions">
+            {r.note.trim() && (
+              <span className="card-note-indicator" title={r.note.trim()} aria-label="Has note">
+                <StickyNote size={13} />
+              </span>
+            )}
+            <button
+              type="button"
+              className={`icon-button bookmark-button ${r.bookmarked ? 'saved' : ''}`}
+              aria-label={r.bookmarked ? 'Remove bookmark' : 'Bookmark recording'}
+              title={r.bookmarked ? 'Remove bookmark' : 'Bookmark recording'}
+              aria-pressed={r.bookmarked}
+              onClick={onBookmark}
+            >
+              <Bookmark size={15} fill={r.bookmarked ? 'currentColor' : 'none'} />
+            </button>
+          </div>
         </div>
         <EventChips recording={r} />
       </div>
@@ -1420,14 +1601,38 @@ function Details({
     }
   };
 
-  const fields = [
+  const streamLabel = r.stream
+    ? r.stream.toLowerCase() === 'main'
+      ? 'Main stream'
+      : r.stream.toLowerCase() === 'sub'
+        ? 'Sub stream'
+        : r.stream
+    : null;
+  const rateParts: string[] = [];
+  if (r.fps) rateParts.push(`${Number(r.fps.toFixed(1))} fps`);
+  if (r.bitrate) {
+    rateParts.push(
+      r.bitrate >= 1_000_000
+        ? `${(r.bitrate / 1_000_000).toFixed(1)} Mbps`
+        : `${Math.round(r.bitrate / 1000)} kbps`,
+    );
+  }
+  const fields: [string, string][] = [
     [r.time_source === 'filename' ? 'Filename time' : 'Recorded', clock(r.start, timezone, true)],
     ['Duration', duration(r.duration)],
     ['Resolution', r.width && r.height ? `${r.width} × ${r.height}` : 'Preparing'],
+    ...(streamLabel ? ([['Stream', streamLabel]] as [string, string][]) : []),
+    ...(rateParts.length ? ([['Frame rate & bitrate', rateParts.join(' · ')]] as [string, string][]) : []),
     ['Video', r.video_codec?.toUpperCase() || 'Preparing'],
     ['Audio', r.audio_codec?.toUpperCase() || (r.status === 'ready' ? 'No audio' : 'Preparing')],
     ['File size', bytes(r.size)],
   ];
+
+  const provenanceLabel = r.event_match
+    ? `Matched from camera SD (${r.event_match.offset_seconds >= 0 ? '+' : ''}${r.event_match.offset_seconds.toFixed(1)}s)`
+    : (r.trigger_sources || []).some(s => s.source === 'filename')
+      ? 'From filename'
+      : null;
 
   const eventHelp = r.event_match
     ? 'Camera-reported events from a recording matched by camera and start time. FTP and camera recordings can have different boundaries; these are not exact event timestamps.'
@@ -1469,7 +1674,10 @@ function Details({
       <div className="details-body">
         {tab === 'details' ? (
           <>
-            <div className="detail-label">Events</div>
+            <div className="detail-label-row">
+              <div className="detail-label">Events</div>
+              {provenanceLabel && <span className="provenance-pill">{provenanceLabel}</span>}
+            </div>
             <EventChips recording={r} />
             <p className="detail-help">{eventHelp}</p>
             <dl className="metadata-list">

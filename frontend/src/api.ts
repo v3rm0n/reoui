@@ -1,7 +1,7 @@
 export type Recording = {
   id: string; filename: string; path: string; camera_id: string; camera_name: string;
   size: number; mtime: number; start: number | null; end: number | null; duration: number | null;
-  width: number | null; height: number | null; fps: number | null; video_codec: string | null;
+  width: number | null; height: number | null; fps: number | null; bitrate?: number | null; video_codec: string | null;
   audio_codec: string | null; time_source: string; time_warning: string | null; stream: string | null;
   triggers: string[]; triggers_known: boolean; poster: boolean; proxy: boolean; status: string; available: boolean;
   note: string; bookmarked: boolean; error: string | null;
@@ -52,7 +52,7 @@ export type Status = {
   worker: {online: boolean; active?: string[]}; cache: {bytes: number; budget: number};
   collector: {updated_at?: number; error?: string; devices?: {host: string; status: string; error?: string; event_error?: string}[]};
 };
-export type Page = {items: Recording[]; next_cursor: string | null};
+export type Page = {items: Recording[]; next_cursor: string | null; total?: number; event_counts?: Record<string, number>};
 export type Timeline = {start: number; end: number; bin_seconds: number; lanes: {camera: string; bins: number[]; events: number[]; first: (string | null)[]}[]};
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
