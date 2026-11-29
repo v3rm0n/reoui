@@ -88,6 +88,7 @@ class LiveManager:
         self.settings = settings
         self.processes = {}
         self.snapshots = {}
+        self.stream_states: dict[str, str] = {}
         root = settings.cache / "live"
         if root.exists() and not root.is_symlink():
             shutil.rmtree(root)
@@ -168,11 +169,14 @@ class LiveManager:
                     )
 
     def state(self, cid, status, error=None, generation=None):
+        if status == "ready" and error is None and generation is None and self.stream_states.get(cid) == "ready":
+            return
         with connect(self.settings) as conn:
             conn.execute(
                 "UPDATE live_streams SET status=?,error=?,generation=COALESCE(?,generation) WHERE camera_id=?",
                 (status, error, generation, cid),
             )
+        self.stream_states[cid] = status
 
     def stop(self, cid, status="stopped", error=None):
         entry = self.processes.pop(cid, None)
@@ -182,13 +186,15 @@ class LiveManager:
                 process.kill()
             process.wait(timeout=3)
             shutil.rmtree(output, ignore_errors=True)
+        self.stream_states.pop(cid, None)
         self.state(cid, status, error)
 
     def tick(self):
         self.snapshot_tick()
         now = time.time()
         with connect(self.settings) as conn:
-            conn.execute("DELETE FROM live_viewers WHERE expires_at<?", (now,))
+            if conn.execute("SELECT 1 FROM live_viewers WHERE expires_at<? LIMIT 1", (now,)).fetchone():
+                conn.execute("DELETE FROM live_viewers WHERE expires_at<?", (now,))
             rows = conn.execute("""SELECT c.*,s.status AS live_status FROM cameras c
                 JOIN live_streams s ON s.camera_id=c.id
                 WHERE EXISTS(SELECT 1 FROM live_viewers v WHERE v.camera_id=c.id) LIMIT 5""").fetchall()

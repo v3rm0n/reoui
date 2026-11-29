@@ -672,11 +672,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             row = conn.execute("SELECT * FROM recordings WHERE id=?", (rid,)).fetchone()
             if not row:
                 raise HTTPException(404, "Recording not found")
-            if kind != "original":
-                conn.execute(
-                    "UPDATE cache_files SET accessed_at=? WHERE recording_id=? AND kind=?",
-                    (time.time(), rid, kind),
-                )
+            if kind == "proxy":
+                now = time.time()
+                cached = conn.execute(
+                    "SELECT accessed_at FROM cache_files WHERE recording_id=? AND kind='proxy'",
+                    (rid,),
+                ).fetchone()
+                if cached is not None and (now - cached[0]) > 300:
+                    conn.execute(
+                        "UPDATE cache_files SET accessed_at=? WHERE recording_id=? AND kind='proxy'",
+                        (now, rid),
+                    )
         try:
             path = (
                 archive_file(settings, row["path"]) if kind == "original" else cache_path(settings, rid, kind)

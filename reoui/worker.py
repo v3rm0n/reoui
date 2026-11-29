@@ -79,11 +79,17 @@ async def run(settings: Settings, once: bool = False):
     next_recent_scan = float("inf")
     next_full_scan = 0
     next_maintenance = 0 if not once else float("inf")
+    last_heartbeat = 0.0
+    last_active: tuple[str, ...] | None = None
     try:
         while not stop.is_set():
             now = time.time()
             live.tick()
-            set_state(settings, "worker", {"heartbeat": now, "active": list(processes)})
+            active = tuple(sorted(processes))
+            if active != last_active or now - last_heartbeat >= 5.0:
+                set_state(settings, "worker", {"heartbeat": now, "active": list(active)})
+                last_heartbeat = now
+                last_active = active
             if now >= next_maintenance:
                 with connect(settings) as conn:
                     prune_snapshots(conn, settings.snapshot_retention_days, now=now)

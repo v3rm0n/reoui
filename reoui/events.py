@@ -15,7 +15,7 @@ from .indexer import identifier
 MATCH_SOURCE = "device_recording_time_match"
 
 
-def reconcile(settings, camera_id):
+def reconcile(settings, camera_id, days: set[str] | list[str] | None = None):
     """Match each backup independently; duplicates are not ambiguous camera events.
 
     FTP timestamps can lag SD recording starts. Accept one and only one camera
@@ -23,18 +23,28 @@ def reconcile(settings, camera_id):
     Do not infer labels from general overlap, long recordings, or ambiguous DST.
     Flags describe the matched SD recording, not an exact event inside the FTP clip.
     """
+    day_list = sorted(set(days)) if days is not None else None
+    if day_list is not None and not day_list:
+        return
     with connect(settings) as conn:
+        if day_list is None:
+            scope_sql = "camera_id=?"
+            scope_params: tuple = (camera_id,)
+        else:
+            placeholders = ",".join("?" for _ in day_list)
+            scope_sql = f"camera_id=? AND local_day IN ({placeholders})"
+            scope_params = (camera_id, *day_list)
         conn.execute(
-            "DELETE FROM recording_event_matches WHERE recording_id IN (SELECT id FROM recordings WHERE camera_id=?)",
-            (camera_id,),
+            f"DELETE FROM recording_event_matches WHERE recording_id IN (SELECT id FROM recordings WHERE {scope_sql})",
+            scope_params,
         )
         conn.execute(
-            "DELETE FROM triggers WHERE source IN (?, 'device_recording') AND recording_id IN (SELECT id FROM recordings WHERE camera_id=?)",
-            (MATCH_SOURCE, camera_id),
+            f"DELETE FROM triggers WHERE source IN (?, 'device_recording') AND recording_id IN (SELECT id FROM recordings WHERE {scope_sql})",
+            (MATCH_SOURCE, *scope_params),
         )
         rows = conn.execute(
-            "SELECT id,start FROM recordings WHERE camera_id=? AND start IS NOT NULL AND time_warning IS NULL AND available=1",
-            (camera_id,),
+            f"SELECT id,start FROM recordings WHERE {scope_sql} AND start IS NOT NULL AND time_warning IS NULL AND available=1",
+            scope_params,
         ).fetchall()
         for row in rows:
             candidates = conn.execute(
@@ -56,8 +66,8 @@ def reconcile(settings, camera_id):
                 [(row["id"], kind, MATCH_SOURCE) for kind in kinds],
             )
         conn.execute(
-            "UPDATE recordings SET triggers_known=EXISTS(SELECT 1 FROM triggers WHERE recording_id=recordings.id) WHERE camera_id=?",
-            (camera_id,),
+            f"UPDATE recordings SET triggers_known=EXISTS(SELECT 1 FROM triggers WHERE recording_id=recordings.id) WHERE {scope_sql}",
+            scope_params,
         )
 
 
@@ -115,6 +125,7 @@ async def recover_events(settings, client, camera_id, channel, tz, limit=12):
             ORDER BY r.local_day DESC LIMIT ?""",
             (camera_id, today, now - 300, yesterday, now - 300, limit),
         ).fetchall()
+    changed_days: set[str] = set()
     for row in days:
         day = row[0]
         start = datetime.fromisoformat(day).replace(tzinfo=tz)
@@ -133,7 +144,18 @@ async def recover_events(settings, client, camera_id, channel, tz, limit=12):
                     (vid, camera_id, begin, finish, now, json.dumps(redact(item)), json.dumps(kinds))
                 )
             with connect(settings) as conn:
-                conn.executemany("INSERT OR REPLACE INTO device_recordings VALUES(?,?,?,?,?,?,?)", parsed)
+                if parsed:
+                    existing = {
+                        r["id"]: r["triggers"]
+                        for r in conn.execute(
+                            "SELECT id, triggers FROM device_recordings WHERE camera_id=? AND start>=? AND start<=?",
+                            (camera_id, start.timestamp() - 60, end.timestamp() + 60),
+                        ).fetchall()
+                    }
+                    new_map = {item[0]: item[6] for item in parsed}
+                    if any(existing.get(vid) != trig for vid, trig in new_map.items()):
+                        changed_days.add(day)
+                    conn.executemany("INSERT OR REPLACE INTO device_recordings VALUES(?,?,?,?,?,?,?)", parsed)
             count = len({item[0] for item in parsed})
         except Exception as exc:
             error = type(exc).__name__  # Never store transport URLs/tokens.
@@ -144,7 +166,22 @@ async def recover_events(settings, client, camera_id, channel, tz, limit=12):
             )
         if error:
             break  # Avoid hammering an unavailable camera.
-    reconcile(settings, camera_id)
+    with connect(settings) as conn:
+        unmatched_days = {
+            r[0]
+            for r in conn.execute(
+                """SELECT DISTINCT r.local_day FROM recordings r
+                JOIN event_search_days d ON d.camera_id=r.camera_id AND d.day=r.local_day
+                WHERE r.camera_id=? AND r.triggers_known=0 AND r.available=1
+                  AND r.start IS NOT NULL AND r.time_warning IS NULL
+                  AND d.status='complete' AND d.recordings>0
+                  AND r.indexed_at > d.checked_at - 60""",
+                (camera_id,),
+            ).fetchall()
+        }
+    changed_days.update(unmatched_days)
+    if changed_days:
+        reconcile(settings, camera_id, days=changed_days)
     with connect(settings) as conn:
         pending = conn.execute(
             """SELECT COUNT(DISTINCT r.local_day) FROM recordings r
