@@ -105,6 +105,159 @@ def publish(settings: Settings, rid: str, kind: str, temporary: Path) -> None:
         conn.execute("INSERT OR REPLACE INTO cache_files VALUES(?,?,?,?)", (rid, kind, size, time.time()))
 
 
+def sprite_command(source: Path, timestamps: list[float], output: Path) -> list[str]:
+    """Build a single-pass ffmpeg command that seeks to each timestamp and tiles a 6x2 sprite."""
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2"]
+    for stamp in timestamps:
+        cmd.extend(["-ss", str(stamp), "-i", str(source)])
+    filters = []
+    inputs = []
+    for i in range(len(timestamps)):
+        filters.append(
+            f"[{i}:v]trim=end_frame=1,"
+            f"scale=240:135:force_original_aspect_ratio=decrease,"
+            f"format=yuv444p,"
+            f"pad=240:135:(ow-iw)/2:(oh-ih)/2:color=#101719,"
+            f"setsar=1[v{i}]"
+        )
+        inputs.append(f"[v{i}]")
+    filters.append(f"{''.join(inputs)}concat=n={len(timestamps)}:v=1:a=0,tile=6x2[out]")
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            "[out]",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "5",
+            "-y",
+            str(output),
+        ]
+    )
+    return cmd
+
+
+def _build_sprite_fallback(source: Path, timestamps: list[float], work: Path, sprite: Path) -> None:
+    canvas = Image.new("RGB", (240 * 6, 135 * 2), "#101719")
+    for i, stamp in enumerate(timestamps):
+        frame = work / "frame.jpg"
+        frame.unlink(missing_ok=True)
+        run_media(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-threads",
+                "2",
+                "-ss",
+                str(stamp),
+                "-i",
+                str(source),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=240:135:force_original_aspect_ratio=decrease,format=yuv444p,pad=240:135:(ow-iw)/2:(oh-ih)/2",
+                "-q:v",
+                "4",
+                "-y",
+                str(frame),
+            ],
+            timeout=30,
+        )
+        with Image.open(frame) as image:
+            canvas.paste(image, ((i % 6) * 240, (i // 6) * 135))
+    canvas.save(sprite, quality=76)
+
+
+def proxy_command(
+    source: Path,
+    target: Path,
+    budget: int,
+    hwaccel: str = "",
+    vaapi_device: str = "/dev/dri/renderD128",
+) -> list[str]:
+    if hwaccel == "vaapi":
+        return [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-vaapi_device",
+            vaapi_device,
+            "-i",
+            str(source),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-vf",
+            "scale='min(1280,iw)':-2,format=nv12,hwupload",
+            "-c:v",
+            "h264_vaapi",
+            "-qp",
+            "25",
+            "-maxrate",
+            "2400k",
+            "-bufsize",
+            "4800k",
+            "-force_key_frames",
+            "expr:gte(t,n_forced*2)",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+            "-movflags",
+            "+faststart",
+            "-fs",
+            str(budget),
+            "-y",
+            str(target),
+        ]
+    return [
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-threads",
+        "2",
+        "-i",
+        str(source),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-vf",
+        "scale='min(1280,iw)':-2,format=yuv420p",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "25",
+        "-maxrate",
+        "2400k",
+        "-bufsize",
+        "4800k",
+        "-threads",
+        "2",
+        "-force_key_frames",
+        "expr:gte(t,n_forced*2)",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "96k",
+        "-movflags",
+        "+faststart",
+        "-fs",
+        str(budget),
+        "-y",
+        str(target),
+    ]
+
+
 def assert_unchanged(path: Path, row) -> None:
     stat = path.stat()
     if not same_file_version(stat, row["size"], row["mtime"]):
@@ -153,37 +306,14 @@ def prepare(settings: Settings, rid: str, proxy: bool = False) -> None:
         )
         tail_margin = max(0.25, 2 / (summary["fps"] or 10))
         timestamps = [round(i * max(0, duration - tail_margin) / 11, 3) for i in range(12)]
-        canvas = Image.new("RGB", (240 * 6, 135 * 2), "#101719")
-        for i, stamp in enumerate(timestamps):
-            frame = work / "frame.jpg"
-            frame.unlink(missing_ok=True)
-            run_media(
-                [
-                    "ffmpeg",
-                    "-nostdin",
-                    "-v",
-                    "error",
-                    "-threads",
-                    "2",
-                    "-ss",
-                    str(stamp),
-                    "-i",
-                    str(source),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=240:135:force_original_aspect_ratio=decrease,format=yuv444p,pad=240:135:(ow-iw)/2:(oh-ih)/2",
-                    "-q:v",
-                    "4",
-                    "-y",
-                    str(frame),
-                ],
-                timeout=30,
-            )
-            with Image.open(frame) as image:
-                canvas.paste(image, ((i % 6) * 240, (i // 6) * 135))
         sprite = work / "sprite.jpg"
-        canvas.save(sprite, quality=76)
+        try:
+            run_media(sprite_command(source, timestamps, sprite), timeout=90)
+            if not sprite.is_file() or sprite.stat().st_size == 0:
+                raise RuntimeError("Single-pass sprite produced no output")
+        except RuntimeError:
+            sprite.unlink(missing_ok=True)
+            _build_sprite_fallback(source, timestamps, work, sprite)
         assert_unchanged(source, row)
         publish(settings, rid, "poster", poster)
         publish(settings, rid, "sprite", sprite)
@@ -206,49 +336,19 @@ def prepare_proxy(settings: Settings, row, source: Path) -> None:
     reserve_cache(settings, budget)
     with tempfile.TemporaryDirectory(dir=settings.cache, prefix="playback-") as temporary:
         target = Path(temporary) / "playback.mp4"
-        run_media(
-            [
-                "ffmpeg",
-                "-nostdin",
-                "-v",
-                "error",
-                "-threads",
-                "2",
-                "-i",
-                str(source),
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
-                "-vf",
-                "scale='min(1280,iw)':-2,format=yuv420p",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "25",
-                "-maxrate",
-                "2400k",
-                "-bufsize",
-                "4800k",
-                "-threads",
-                "2",
-                "-force_key_frames",
-                "expr:gte(t,n_forced*2)",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "96k",
-                "-movflags",
-                "+faststart",
-                "-fs",
-                str(budget),
-                "-y",
-                str(target),
-            ],
-            timeout=min(3600, max(120, int(duration * 4))),
-        )
+        encode_timeout = min(3600, max(120, int(duration * 4)))
+        use_vaapi = settings.hwaccel == "vaapi" and Path(settings.vaapi_device).exists()
+        if use_vaapi:
+            try:
+                run_media(
+                    proxy_command(source, target, budget, hwaccel="vaapi", vaapi_device=settings.vaapi_device),
+                    timeout=encode_timeout,
+                )
+            except RuntimeError:
+                target.unlink(missing_ok=True)
+                run_media(proxy_command(source, target, budget), timeout=encode_timeout)
+        else:
+            run_media(proxy_command(source, target, budget), timeout=encode_timeout)
         info = summarize_probe(probe(target))
         if not info["duration"] or info["duration"] < duration - 1:
             raise ValueError("Playback preparation did not produce the complete recording")

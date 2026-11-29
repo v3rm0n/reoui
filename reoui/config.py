@@ -22,6 +22,8 @@ class Settings:
     scan_timeout: int = 180
     auto_proxy_hours: int = 24
     snapshot_retention_days: int = 30
+    hwaccel: str = ""
+    vaapi_device: str = "/dev/dri/renderD128"
     web: Path = Path("frontend/dist")
     auth_token: str = ""
     public_origin: str = ""
@@ -45,6 +47,8 @@ class Settings:
             scan_timeout=int(os.environ.get("REOUI_SCAN_TIMEOUT", "180")),
             auto_proxy_hours=int(os.environ.get("REOUI_AUTO_PROXY_HOURS", "24")),
             snapshot_retention_days=int(os.environ.get("REOUI_SNAPSHOT_RETENTION_DAYS", "30")),
+            hwaccel=os.environ.get("REOUI_HWACCEL", "").strip().lower(),
+            vaapi_device=os.environ.get("REOUI_VAAPI_DEVICE", "/dev/dri/renderD128").strip(),
             web=Path(os.environ.get("REOUI_WEB", "frontend/dist")),
             auth_token=os.environ.get("REOUI_AUTH_TOKEN", ""),
             public_origin=os.environ.get("REOUI_PUBLIC_ORIGIN", "").strip().rstrip("/"),
