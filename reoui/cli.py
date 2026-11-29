@@ -56,16 +56,18 @@ def main():
         import sqlite3
 
         from .cameras import prune_snapshots
+        from .db import prune_tables
 
         with connect(settings) as conn:
             snapshots_deleted = prune_snapshots(conn, settings.snapshot_retention_days)
+            summary = prune_tables(conn)
         raw = sqlite3.connect(settings.db_path, timeout=30, isolation_level=None)
         try:
             raw.execute("PRAGMA busy_timeout=30000")
             raw.execute("VACUUM")
         finally:
             raw.close()
-        print(json.dumps({"snapshots_deleted": snapshots_deleted, "vacuumed": True}))
+        print(json.dumps({"snapshots_deleted": snapshots_deleted, **summary, "vacuumed": True}))
     elif args.command in ("prepare", "proxy"):
         from .media import prepare
 

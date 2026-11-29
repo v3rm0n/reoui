@@ -11,7 +11,7 @@ import time
 
 from .cameras import collect, prune_snapshots
 from .config import Settings
-from .db import connect, enqueue, get_state, initialize, set_state
+from .db import connect, enqueue, get_state, initialize, prune_tables, set_state
 from .live import LiveManager
 
 RECENT_SCAN_LIMIT = 5000
@@ -87,6 +87,7 @@ async def run(settings: Settings, once: bool = False):
             if now >= next_maintenance:
                 with connect(settings) as conn:
                     prune_snapshots(conn, settings.snapshot_retention_days, now=now)
+                    prune_tables(conn, now=now)
                 next_maintenance = now + MAINTENANCE_INTERVAL
             if now >= next_full_scan:
                 enqueue(settings, "scan", priority=5)

@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS recording_event_matches(
 CREATE UNIQUE INDEX IF NOT EXISTS active_job ON jobs(kind,target)
  WHERE status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS queue_order ON jobs(status,priority DESC,id);
+CREATE INDEX IF NOT EXISTS jobs_target ON jobs(target,id DESC);
 CREATE TABLE IF NOT EXISTS auth_sessions(
  token_hash TEXT PRIMARY KEY, expires_at REAL NOT NULL
 );
@@ -146,6 +147,36 @@ def enqueue(settings: Settings, kind: str, target: str = "", priority: int = 0) 
             (kind, target),
         ).fetchone()
         return row[0]
+
+
+def prune_tables(
+    conn: sqlite3.Connection,
+    now: float | None = None,
+    job_retention_days: int = 7,
+    scan_job_retention_hours: int = 24,
+) -> dict[str, int]:
+    """Prune finished jobs and expired auth/share rows."""
+    ts = time.time() if now is None else now
+    scan_cutoff = ts - max(0, scan_job_retention_hours) * 3600
+    job_cutoff = ts - max(0, job_retention_days) * 86400
+    jobs_deleted = conn.execute(
+        """DELETE FROM jobs
+        WHERE status IN ('done','error')
+          AND (
+              (kind='scan' AND COALESCE(finished_at, created_at) < ?)
+              OR COALESCE(finished_at, created_at) < ?
+          )""",
+        (scan_cutoff, job_cutoff),
+    ).rowcount
+    sessions_deleted = conn.execute("DELETE FROM auth_sessions WHERE expires_at < ?", (ts,)).rowcount
+    attempts_deleted = conn.execute("DELETE FROM login_attempts WHERE reset_at < ?", (ts,)).rowcount
+    shares_deleted = conn.execute("DELETE FROM recording_shares WHERE expires_at < ?", (ts,)).rowcount
+    return {
+        "jobs_deleted": jobs_deleted,
+        "auth_sessions_deleted": sessions_deleted,
+        "login_attempts_deleted": attempts_deleted,
+        "recording_shares_deleted": shares_deleted,
+    }
 
 
 def serialize_recording(conn: sqlite3.Connection, row) -> dict:
