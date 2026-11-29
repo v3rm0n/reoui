@@ -34,7 +34,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { api, bytes, clock, dayLabel, duration, media } from './api';
+import { api, bytes, clock, dayLabel, duration, media, relativeAge } from './api';
 import type { Camera, Page, Recording, Status, Timeline } from './api';
 import { Brand } from './Brand';
 import { formatTimeSlice, TimeRangeRail } from './TimeRangeRail';
@@ -677,6 +677,20 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
               <button type="button" className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}>
                 <X size={15} />
               </button>
+            </div>
+          )}
+
+          {view === 'status' && (status?.collector?.error || cameras.some(c => c.status === 'unreachable')) && (
+            <div className="notice error-notice" role="status">
+              <Info size={17} />
+              <span>
+                {status?.collector?.error
+                  ? `Camera collector error: ${status.collector.error}.`
+                  : `Unreachable cameras: ${cameras
+                      .filter(c => c.status === 'unreachable')
+                      .map(c => c.name)
+                      .join(', ')}.`}
+              </span>
             </div>
           )}
 
@@ -1506,20 +1520,7 @@ function Details({
             )}
             {camera?.summary?.has_metadata ? (
               <>
-                <dl className="metadata-list">
-                  <div>
-                    <dt>Model</dt>
-                    <dd>{camera.summary.model || 'Unknown'}</dd>
-                  </div>
-                  <div>
-                    <dt>Address</dt>
-                    <dd>{camera.device_host}</dd>
-                  </div>
-                  <div>
-                    <dt>Connection</dt>
-                    <dd>{cameraStatusLabel(camera.status)}</dd>
-                  </div>
-                </dl>
+                <CameraTelemetryList camera={camera} timezone={timezone} />
                 <CameraRawMetadata cameraId={camera.id} label="All collected metadata" />
               </>
             ) : (
@@ -1620,9 +1621,48 @@ function CamerasView({
               <dd>{bytes(camera.bytes)}</dd>
             </div>
             <div>
+              <dt>Last recording</dt>
+              <dd className={camera.latest && Date.now() / 1000 - camera.latest > 86400 ? 'telemetry-warn' : ''}>
+                {camera.latest ? relativeAge(camera.latest) : 'None yet'}
+              </dd>
+            </div>
+            <div>
               <dt>Folder</dt>
               <dd>{camera.folder || 'Not mapped'}</dd>
             </div>
+            {camera.summary?.firm_ver && (
+              <div>
+                <dt>Firmware</dt>
+                <dd>{camera.summary.firm_ver}</dd>
+              </div>
+            )}
+            {camera.summary?.hdd && camera.summary.hdd.length > 0 && (
+              <div>
+                <dt>SD / Storage</dt>
+                <dd>{formatHddSummary(camera.summary.hdd)}</dd>
+              </div>
+            )}
+            {(camera.summary?.link_type || camera.summary?.rtsp_enabled !== undefined) && (
+              <div>
+                <dt>Network &amp; RTSP</dt>
+                <dd>{formatNetworkSummary(camera.summary)}</dd>
+              </div>
+            )}
+            {camera.summary?.clock_drift_seconds != null && (
+              <div>
+                <dt>Clock drift</dt>
+                <dd className={Math.abs(camera.summary.clock_drift_seconds) > 5 ? 'telemetry-warn' : ''}>
+                  {camera.summary.clock_drift_seconds > 0 ? '+' : ''}
+                  {camera.summary.clock_drift_seconds}s
+                </dd>
+              </div>
+            )}
+            {camera.summary?.battery_percent != null && (
+              <div>
+                <dt>Battery</dt>
+                <dd>{camera.summary.battery_percent}%</dd>
+              </div>
+            )}
             <div>
               <dt>Metadata reads</dt>
               <dd>{camera.summary?.coverage_collected ?? 0} collected</dd>
@@ -1660,6 +1700,96 @@ function CamerasView({
         </section>
       ))}
     </div>
+  );
+}
+
+function formatHddSummary(hdd: NonNullable<Camera['summary']>['hdd']) {
+  if (!hdd || hdd.length === 0) return 'None';
+  return hdd
+    .map(disk => {
+      if (!disk.mount) return 'Unmounted';
+      if (!disk.format) return 'Unformatted';
+      const cap = disk.capacity_mb || 0;
+      const used = disk.size_mb || 0;
+      if (!cap) return 'Mounted';
+      const pct = Math.min(100, Math.round((used / cap) * 100));
+      return `${(used / 1024).toFixed(1)} / ${(cap / 1024).toFixed(1)} GB (${pct}%)`;
+    })
+    .join(', ');
+}
+
+function formatNetworkSummary(summary: NonNullable<Camera['summary']>) {
+  const parts: string[] = [];
+  if (summary.link_type) {
+    const wifi = summary.wifi_signal != null && summary.link_type.toUpperCase().includes('WIFI')
+      ? ` (signal ${summary.wifi_signal}/4)`
+      : '';
+    parts.push(`${summary.link_type}${wifi}`);
+  }
+  if (summary.rtsp_enabled !== null && summary.rtsp_enabled !== undefined) {
+    parts.push(summary.rtsp_enabled ? `RTSP ${summary.rtsp_port || 554}` : 'RTSP disabled');
+  }
+  return parts.join(' · ') || 'Unknown';
+}
+
+function CameraTelemetryList({camera, timezone}: {camera: Camera; timezone: string}) {
+  const s = camera.summary;
+  const stale = Boolean(camera.latest && Date.now() / 1000 - camera.latest > 86400);
+  const drift = s?.clock_drift_seconds;
+  return (
+    <dl className="metadata-list">
+      <div>
+        <dt>Model</dt>
+        <dd>{s?.model || 'Unknown'}</dd>
+      </div>
+      {s?.firm_ver && (
+        <div>
+          <dt>Firmware</dt>
+          <dd>{s.hard_ver ? `${s.firm_ver} (${s.hard_ver})` : s.firm_ver}</dd>
+        </div>
+      )}
+      <div>
+        <dt>Address</dt>
+        <dd>{camera.device_host || 'Archive only'}</dd>
+      </div>
+      <div>
+        <dt>Connection</dt>
+        <dd className={camera.status === 'unreachable' ? 'telemetry-warn' : ''}>{cameraStatusLabel(camera.status)}</dd>
+      </div>
+      <div>
+        <dt>Last recording</dt>
+        <dd className={stale ? 'telemetry-warn' : ''} title={camera.latest ? new Date(camera.latest * 1000).toLocaleString('en-GB', {timeZone: timezone}) : ''}>
+          {camera.latest ? relativeAge(camera.latest) : 'None yet'}
+        </dd>
+      </div>
+      {s?.hdd && s.hdd.length > 0 && (
+        <div>
+          <dt>SD / Storage</dt>
+          <dd>{formatHddSummary(s.hdd)}</dd>
+        </div>
+      )}
+      {(s?.link_type || s?.rtsp_enabled !== undefined) && (
+        <div>
+          <dt>Network &amp; RTSP</dt>
+          <dd>{formatNetworkSummary(s)}</dd>
+        </div>
+      )}
+      {drift != null && (
+        <div>
+          <dt>Clock drift</dt>
+          <dd className={Math.abs(drift) > 5 ? 'telemetry-warn' : ''}>
+            {drift > 0 ? '+' : ''}
+            {drift}s
+          </dd>
+        </div>
+      )}
+      {s?.battery_percent != null && (
+        <div>
+          <dt>Battery</dt>
+          <dd>{s.battery_percent}%</dd>
+        </div>
+      )}
+    </dl>
   );
 }
 

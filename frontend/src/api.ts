@@ -48,9 +48,9 @@ export type Status = {
   counts: {recordings: number; bytes: number; seconds: number; previews: number; errors: number; pending: number; cameras: number; first_day: string | null; last_day: string | null; event_tagged: number};
   event_recovery?: {searched_days: number; total_days: number; failed_days: number; empty_days: number};
   source: {available: boolean | null; error?: string};
-  scan: {status: string; seen?: number; added?: number; error?: string};
-  worker: {online: boolean}; cache: {bytes: number; budget: number};
-  collector: {updated_at?: number; error?: string};
+  scan: {status: string; seen?: number; added?: number; changed?: number; missing?: number; finished_at?: number; error?: string};
+  worker: {online: boolean; active?: string[]}; cache: {bytes: number; budget: number};
+  collector: {updated_at?: number; error?: string; devices?: {host: string; status: string; error?: string; event_error?: string}[]};
 };
 export type Page = {items: Recording[]; next_cursor: string | null};
 export type Timeline = {start: number; end: number; bin_seconds: number; lanes: {camera: string; bins: number[]; events: number[]; first: (string | null)[]}[]};
@@ -83,4 +83,12 @@ export function clock(stamp: number | null, timezone: string, seconds = false) {
 }
 export function dayLabel(day: string) {
   return day ? new Intl.DateTimeFormat('en-GB', {day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(`${day}T12:00:00Z`)) : 'All dates';
+}
+export function relativeAge(stamp: number | null) {
+  if (!stamp) return 'None';
+  const diff = Math.max(0, Math.round(Date.now() / 1000 - stamp));
+  if (diff < 60) return 'Just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
 }
