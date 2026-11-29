@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS recordings(
 CREATE INDEX IF NOT EXISTS recordings_time ON recordings(start DESC, id DESC);
 CREATE INDEX IF NOT EXISTS recordings_camera_time ON recordings(camera_id,start DESC,id DESC);
 CREATE INDEX IF NOT EXISTS recordings_day ON recordings(local_day,start DESC,id DESC);
+CREATE INDEX IF NOT EXISTS recordings_sort_time ON recordings(COALESCE(start,mtime) DESC, id DESC);
+CREATE INDEX IF NOT EXISTS recordings_camera_sort ON recordings(camera_id, COALESCE(start,mtime) DESC, id DESC);
+CREATE INDEX IF NOT EXISTS recordings_day_sort ON recordings(local_day, COALESCE(start,mtime) DESC, id DESC);
+CREATE INDEX IF NOT EXISTS recordings_pending ON recordings(status, available, COALESCE(start,mtime) DESC)
+ WHERE status='pending' AND available=1;
 CREATE INDEX IF NOT EXISTS recordings_status ON recordings(status);
 CREATE TABLE IF NOT EXISTS triggers(
  recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
@@ -179,16 +184,33 @@ def prune_tables(
     }
 
 
-def serialize_recording(conn: sqlite3.Connection, row) -> dict:
+def serialize_recording(conn: sqlite3.Connection, row, triggers: list[str] | None = None) -> dict:
     data = dict(row)
     data.pop("probe_json", None)
-    data["triggers"] = [
-        r[0]
-        for r in conn.execute(
-            "SELECT DISTINCT kind FROM triggers WHERE recording_id=? ORDER BY kind", (data["id"],)
-        )
-    ]
+    if triggers is None:
+        data["triggers"] = [
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT kind FROM triggers WHERE recording_id=? ORDER BY kind", (data["id"],)
+            )
+        ]
+    else:
+        data["triggers"] = triggers
     for key in ("poster", "proxy", "bookmarked", "triggers_known", "available"):
         data[key] = bool(data[key])
     data["sprite"] = json.loads(data.pop("sprite_json") or "null")
     return data
+
+
+def serialize_recordings(conn: sqlite3.Connection, rows) -> list[dict]:
+    if not rows:
+        return []
+    ids = [row["id"] for row in rows]
+    placeholders = ",".join("?" for _ in ids)
+    triggers_by_id: dict[str, list[str]] = {rid: [] for rid in ids}
+    for rid, kind in conn.execute(
+        f"SELECT DISTINCT recording_id, kind FROM triggers WHERE recording_id IN ({placeholders}) ORDER BY recording_id, kind",
+        ids,
+    ):
+        triggers_by_id[rid].append(kind)
+    return [serialize_recording(conn, row, triggers=triggers_by_id[row["id"]]) for row in rows]

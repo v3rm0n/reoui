@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import Settings, archive_file
-from .db import connect, enqueue, get_state, initialize, serialize_recording
+from .db import connect, enqueue, get_state, initialize, serialize_recording, serialize_recordings
 from .live import LEASE_SECONDS, live_file, snapshot_file
 from .media import cache_path
 from .sharing import share_html
@@ -474,8 +474,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 finish = datetime.combine(date + timedelta(days=1), Time.min, tz).timestamp()
                 if not begin <= time_start < time_end <= finish:
                     raise HTTPException(422, "Time range must be within the selected day")
-                clauses.append("r.start<? AND COALESCE(r.end,r.start+COALESCE(r.duration,1))>?")
-                params.extend((time_end, time_start))
+                prev_day = (date - timedelta(days=1)).isoformat()
+                clauses.append(
+                    "r.local_day IN (?,?) AND r.start>=? AND r.start<? AND COALESCE(r.end,r.start+COALESCE(r.duration,1))>?"
+                )
+                params.extend((prev_day, day, begin - 86400, time_end, time_start))
         if event == "unknown":
             clauses.append("r.triggers_known=0")
         elif event:
@@ -518,7 +521,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ORDER BY COALESCE(r.start,r.mtime) DESC,r.id DESC LIMIT ?""",
                 (*params, limit + 1),
             ).fetchall()
-            items = [serialize_recording(conn, row) for row in rows[:limit]]
+            items = serialize_recordings(conn, rows[:limit])
             next_cursor = None
             if len(rows) > limit:
                 last = rows[limit - 1]
@@ -628,9 +631,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         begin = datetime.combine(date, Time.min, tz).timestamp()
         finish = datetime.combine(date + timedelta(days=1), Time.min, tz).timestamp()
         step = (finish - begin) / 96
+        prev_day = (date - timedelta(days=1)).isoformat()
         clauses, params = filters(camera, None, event, q, bookmarked, None, None)
-        clauses.append("r.start<? AND COALESCE(r.end,r.start+COALESCE(r.duration,1))>?")
-        params.extend((finish, begin))
+        clauses.append(
+            "r.local_day IN (?,?) AND r.start>=? AND r.start<? AND COALESCE(r.end,r.start+COALESCE(r.duration,1))>?"
+        )
+        params.extend((prev_day, day, begin - 86400, finish, begin))
         with connect(settings) as conn:
             rows = conn.execute(
                 f"""SELECT r.camera_id,r.start,r.end,r.duration,r.id,r.triggers_known,
