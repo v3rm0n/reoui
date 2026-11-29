@@ -14,7 +14,9 @@ from .db import connect, initialize, set_state
 
 def main():
     parser = argparse.ArgumentParser(description="ReoUI read-only recording archive")
-    parser.add_argument("command", choices=["serve", "worker", "scan", "prepare", "proxy", "collect"])
+    parser.add_argument(
+        "command", choices=["serve", "worker", "scan", "prepare", "proxy", "collect", "compact"]
+    )
     parser.add_argument("recording", nargs="?")
     parser.add_argument("--config", default=os.environ.get("REOUI_CONFIG", ".local/config.json"))
     parser.add_argument("--limit", type=int, default=0)
@@ -50,6 +52,20 @@ def main():
         from .cameras import collect
 
         print(json.dumps(asyncio.run(collect(settings))))
+    elif args.command == "compact":
+        import sqlite3
+
+        from .cameras import prune_snapshots
+
+        with connect(settings) as conn:
+            snapshots_deleted = prune_snapshots(conn, settings.snapshot_retention_days)
+        raw = sqlite3.connect(settings.db_path, timeout=30, isolation_level=None)
+        try:
+            raw.execute("PRAGMA busy_timeout=30000")
+            raw.execute("VACUUM")
+        finally:
+            raw.close()
+        print(json.dumps({"snapshots_deleted": snapshots_deleted, "vacuumed": True}))
     elif args.command in ("prepare", "proxy"):
         from .media import prepare
 

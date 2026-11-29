@@ -9,12 +9,13 @@ import subprocess
 import sys
 import time
 
-from .cameras import collect
+from .cameras import collect, prune_snapshots
 from .config import Settings
 from .db import connect, enqueue, get_state, initialize, set_state
 from .live import LiveManager
 
 RECENT_SCAN_LIMIT = 5000
+MAINTENANCE_INTERVAL = 6 * 3600
 
 
 def claim(settings: Settings, exclude: tuple[str, ...] = ()):
@@ -77,11 +78,16 @@ async def run(settings: Settings, once: bool = False):
     live = LiveManager(settings)
     next_recent_scan = float("inf")
     next_full_scan = 0
+    next_maintenance = 0 if not once else float("inf")
     try:
         while not stop.is_set():
             now = time.time()
             live.tick()
             set_state(settings, "worker", {"heartbeat": now, "active": list(processes)})
+            if now >= next_maintenance:
+                with connect(settings) as conn:
+                    prune_snapshots(conn, settings.snapshot_retention_days, now=now)
+                next_maintenance = now + MAINTENANCE_INTERVAL
             if now >= next_full_scan:
                 enqueue(settings, "scan", priority=5)
                 next_full_scan = float("inf")

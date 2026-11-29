@@ -21,6 +21,7 @@ class Settings:
     camera_interval: int = 300
     scan_timeout: int = 180
     auto_proxy_hours: int = 24
+    snapshot_retention_days: int = 30
     web: Path = Path("frontend/dist")
     auth_token: str = ""
     public_origin: str = ""
@@ -43,6 +44,7 @@ class Settings:
             camera_interval=int(os.environ.get("REOUI_CAMERA_INTERVAL", "300")),
             scan_timeout=int(os.environ.get("REOUI_SCAN_TIMEOUT", "180")),
             auto_proxy_hours=int(os.environ.get("REOUI_AUTO_PROXY_HOURS", "24")),
+            snapshot_retention_days=int(os.environ.get("REOUI_SNAPSHOT_RETENTION_DAYS", "30")),
             web=Path(os.environ.get("REOUI_WEB", "frontend/dist")),
             auth_token=os.environ.get("REOUI_AUTH_TOKEN", ""),
             public_origin=os.environ.get("REOUI_PUBLIC_ORIGIN", "").strip().rstrip("/"),

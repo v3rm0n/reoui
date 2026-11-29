@@ -9,6 +9,7 @@ automatic device setup, protocol fallback, or configuration mutation paths.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 from datetime import datetime
@@ -180,6 +181,81 @@ class ReadOnlyCamera:
         return (await self.request([{"cmd": command, "action": 0, "param": param or {}}]))[0]
 
 
+VOLATILE_HOST_KEYS = frozenset({"GetTime", "GetWifiSignal"})
+VOLATILE_CHANNEL_KEYS = frozenset({"GetEvents", "GetAiState", "GetMdState"})
+
+
+def snapshot_fingerprint(payload: dict) -> str:
+    """Return a stable SHA-256 hash of a camera snapshot excluding volatile fields."""
+    normalized = {k: v for k, v in payload.items() if k != "captured_at"}
+    if isinstance(normalized.get("host"), dict):
+        normalized["host"] = {
+            k: v for k, v in normalized["host"].items() if k not in VOLATILE_HOST_KEYS
+        }
+    if isinstance(normalized.get("channel"), dict):
+        normalized["channel"] = {
+            k: v for k, v in normalized["channel"].items() if k not in VOLATILE_CHANNEL_KEYS
+        }
+    raw = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def record_snapshot(conn, camera_id: str, captured_at: float, source: str, payload: dict) -> bool:
+    """Insert a camera snapshot only on first observation or configuration change."""
+    new_fp = snapshot_fingerprint(payload)
+    prev = conn.execute(
+        "SELECT payload FROM snapshots WHERE camera_id=? ORDER BY captured_at DESC, id DESC LIMIT 1",
+        (camera_id,),
+    ).fetchone()
+    if prev is not None:
+        try:
+            if snapshot_fingerprint(json.loads(prev[0])) == new_fp:
+                return False
+        except (ValueError, TypeError):
+            pass
+    conn.execute(
+        "INSERT INTO snapshots(camera_id,captured_at,source,payload) VALUES(?,?,?,?)",
+        (camera_id, captured_at, source, json.dumps(payload)),
+    )
+    return True
+
+
+def prune_snapshots(conn, retention_days: int = 30, now: float | None = None) -> int:
+    """Deduplicate consecutive snapshots per camera and prune rows older than retention_days.
+
+    Always preserves the most recent snapshot for each camera.
+    """
+    cutoff = (now if now is not None else time.time()) - max(0, retention_days) * 86400
+    camera_ids = [r[0] for r in conn.execute("SELECT DISTINCT camera_id FROM snapshots").fetchall()]
+    to_delete: list[int] = []
+    for cid in camera_ids:
+        rows = conn.execute(
+            "SELECT id, captured_at, payload FROM snapshots WHERE camera_id=? ORDER BY captured_at ASC, id ASC",
+            (cid,),
+        ).fetchall()
+        if not rows:
+            continue
+        latest_id = rows[-1]["id"]
+        last_fp: str | None = None
+        for row in rows:
+            rid = row["id"]
+            try:
+                fp = snapshot_fingerprint(json.loads(row["payload"]))
+            except (ValueError, TypeError):
+                fp = None
+            is_duplicate = fp is not None and fp == last_fp
+            is_expired = retention_days > 0 and row["captured_at"] < cutoff
+            if rid != latest_id and (is_duplicate or is_expired):
+                to_delete.append(rid)
+            else:
+                last_fp = fp
+    for i in range(0, len(to_delete), 500):
+        chunk = to_delete[i : i + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        conn.execute(f"DELETE FROM snapshots WHERE id IN ({placeholders})", chunk)
+    return len(to_delete)
+
+
 def values(results: list[dict]) -> dict:
     return {r["cmd"]: redact(r.get("value")) for r in results if r.get("code") == 0 and "value" in r}
 
@@ -298,10 +374,7 @@ async def collect_one(settings: Settings, config: dict) -> dict:
                                 "UPDATE recordings SET camera_id=? WHERE camera_id=?", (cid, alias[0])
                             )
                             conn.execute("DELETE FROM cameras WHERE id=?", (alias[0],))
-                    conn.execute(
-                        "INSERT INTO snapshots(camera_id,captured_at,source,payload) VALUES(?,?,?,?)",
-                        (cid, captured, "device_http_readonly", json.dumps(payload)),
-                    )
+                    record_snapshot(conn, cid, captured, "device_http_readonly", payload)
                 from .events import recover_events
 
                 try:
