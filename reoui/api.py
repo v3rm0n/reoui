@@ -776,6 +776,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 WHERE {" AND ".join(clauses)}""",
                 params,
             ).fetchall()
+            kinds_by_id: dict[str, list[str]] = {}
+            if rows:
+                rids = [r["id"] for r in rows]
+                for i in range(0, len(rids), 500):
+                    chunk = rids[i : i + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    for rid, kind in conn.execute(
+                        f"SELECT DISTINCT recording_id, kind FROM triggers "
+                        f"WHERE recording_id IN ({placeholders}) AND kind!='timer'",
+                        chunk,
+                    ):
+                        kinds_by_id.setdefault(rid, []).append(kind)
         lanes = {}
         for row in rows:
             lane = lanes.setdefault(
@@ -784,14 +796,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "camera": row["camera_id"],
                     "bins": [0] * 96,
                     "events": [0] * 96,
+                    "event_kinds": [{} for _ in range(96)],
                     "first": [None] * 96,
                 },
             )
             lo = max(0, int((row["start"] - begin) / step))
             hi = min(95, int(((row["end"] or row["start"] + (row["duration"] or 1)) - begin - 0.001) / step))
+            row_kinds = kinds_by_id.get(row["id"], ())
             for index in range(lo, hi + 1):
                 lane["bins"][index] += 1
                 lane["events"][index] += row["event"]
+                for kind in row_kinds:
+                    lane["event_kinds"][index][kind] = lane["event_kinds"][index].get(kind, 0) + 1
                 lane["first"][index] = lane["first"][index] or row["id"]
         return {"start": begin, "end": finish, "lanes": list(lanes.values()), "bin_seconds": step}
 

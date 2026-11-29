@@ -53,7 +53,7 @@ export type Status = {
   collector: {updated_at?: number; error?: string; devices?: {host: string; status: string; error?: string; event_error?: string}[]};
 };
 export type Page = {items: Recording[]; next_cursor: string | null; total?: number; event_counts?: Record<string, number>};
-export type Timeline = {start: number; end: number; bin_seconds: number; lanes: {camera: string; bins: number[]; events: number[]; first: (string | null)[]}[]};
+export type Timeline = {start: number; end: number; bin_seconds: number; lanes: {camera: string; bins: number[]; events: number[]; event_kinds?: Record<string, number>[]; first: (string | null)[]}[]};
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, { ...options, headers: {'Content-Type': 'application/json', ...options?.headers} });

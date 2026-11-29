@@ -1220,6 +1220,116 @@ h1 {
   border-radius: 999px;
 }
 
+.clip-step-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+}
+
+.speed-select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.04));
+  color: var(--text);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.playback-options-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.auto-advance-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.timeline-track {
+  position: relative;
+}
+
+.timeline-playhead {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 6px var(--accent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.shortcut-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(5, 10, 12, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.shortcut-dialog {
+  width: 100%;
+  max-width: 380px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: var(--surface-raised, #161f22);
+  border: 1px solid var(--border);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+
+.shortcut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.shortcut-head h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.shortcut-list {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.shortcut-list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.88rem;
+}
+
+.shortcut-list dt,
+.shortcut-list dd {
+  margin: 0;
+}
+
+.shortcut-list kbd {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.06);
+  font-family: inherit;
+  font-size: 0.78rem;
+}
+
 .archive-span {
   margin: 4px 0 0;
   color: var(--text-muted);

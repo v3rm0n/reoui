@@ -243,6 +243,12 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
   const [dates, setDates] = useState<{day: string; count: number}[]>([]);
   const [event, setEvent] = useState(initial.current.get('event') || '');
   const [hasNote, setHasNote] = useState(initial.current.get('has_note') === 'true');
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('reoui_playback_speed'));
+    return [0.5, 1, 1.5, 2, 4].includes(saved) ? saved : 1;
+  });
+  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState<Page>({items: [], next_cursor: null});
@@ -261,6 +267,15 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
   const timezone = status?.timezone || 'Europe/Tallinn';
   const tell = (message: string) => setToast(message);
   const isArchiveView = view === 'archive' || view === 'bookmarks';
+
+  const updateSpeed = useCallback((next: number) => {
+    setPlaybackSpeed(next);
+    try {
+      localStorage.setItem('reoui_playback_speed', String(next));
+    } catch {
+      // Ignore storage failures in private browsing.
+    }
+  }, []);
 
   const loadStatus = useCallback(() => {
     Promise.all([api<Status>('/status'), api<Camera[]>('/cameras')])
@@ -564,6 +579,19 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
   const current =
     selected && (!timeRange || page.items.some(r => r.id === selected.id)) ? selected : page.items[0] || null;
   const currentCamera = cameras.find(c => c.id === current?.camera_id);
+  const currentIndex = current ? page.items.findIndex(item => item.id === current.id) : -1;
+  const hasPrevClip = currentIndex > 0;
+  const hasNextClip = currentIndex >= 0 && currentIndex < page.items.length - 1;
+  const stepClip = useCallback(
+    (delta: -1 | 1) => {
+      if (currentIndex < 0) return;
+      const nextItem = page.items[currentIndex + delta];
+      if (!nextItem) return;
+      setSelectedId(nextItem.id);
+      setSelected(nextItem);
+    },
+    [currentIndex, page.items],
+  );
   const activeCamera = cameras.find(c => c.id === camera);
   const allTypes = Array.from(new Set(page.items.flatMap(r => r.triggers)));
   const extraEvents = Array.from(new Set(['doorbell', 'package', 'unknown', ...allTypes])).filter(
@@ -936,6 +964,16 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
                     key={`player-${current.id}`}
                     recording={current}
                     timezone={timezone}
+                    hasPrev={hasPrevClip}
+                    hasNext={hasNextClip}
+                    onPrev={() => stepClip(-1)}
+                    onNext={() => stepClip(1)}
+                    speed={playbackSpeed}
+                    onSpeedChange={updateSpeed}
+                    autoAdvance={autoAdvance}
+                    onToggleAutoAdvance={() => setAutoAdvance(prev => !prev)}
+                    onToggleShortcuts={() => setShowShortcuts(prev => !prev)}
+                    onTell={tell}
                     onBookmark={() => bookmark(current)}
                     onPrepared={() => {
                       setSelectedId(current.id);
@@ -964,6 +1002,7 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
                   cameras={cameras}
                   timezone={timezone}
                   range={timeRange}
+                  selectedRecording={current}
                   onRangeChange={changeTimeRange}
                   onChooseRecording={chooseFromTimeline}
                 />
@@ -1009,6 +1048,28 @@ function Archive({authRequired, onLogout}: {authRequired: boolean; onLogout: () 
           )}
         </div>
       </main>
+
+      {showShortcuts && (
+        <div className="shortcut-backdrop" role="dialog" aria-label="Keyboard shortcuts" onClick={() => setShowShortcuts(false)}>
+          <div className="shortcut-dialog" onClick={e => e.stopPropagation()}>
+            <div className="shortcut-head">
+              <h2>Keyboard shortcuts</h2>
+              <button type="button" className="icon-button" aria-label="Close shortcuts" onClick={() => setShowShortcuts(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <dl className="shortcut-list">
+              <div><dt><kbd>Space</kbd></dt><dd>Play / pause</dd></div>
+              <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Seek ±5s (hold <kbd>Shift</kbd> for ±15s)</dd></div>
+              <div><dt><kbd>J</kbd> / <kbd>K</kbd></dt><dd>Previous / next clip</dd></div>
+              <div><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Decrease / increase speed</dd></div>
+              <div><dt><kbd>B</kbd></dt><dd>Toggle bookmark</dd></div>
+              <div><dt><kbd>F</kbd></dt><dd>Toggle fullscreen</dd></div>
+              <div><dt><kbd>?</kbd></dt><dd>Show / hide shortcuts</dd></div>
+            </dl>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="toast" role="status">
@@ -1173,6 +1234,7 @@ function TimelinePanel({
   cameras,
   timezone,
   range,
+  selectedRecording,
   onRangeChange,
   onChooseRecording,
 }: {
@@ -1181,6 +1243,7 @@ function TimelinePanel({
   cameras: Camera[];
   timezone: string;
   range: TimeSlice | null;
+  selectedRecording?: Recording | null;
   onRangeChange: (range: TimeSlice | null) => void;
   onChooseRecording: (id: string) => void;
 }) {
@@ -1229,38 +1292,64 @@ function TimelinePanel({
             <span className="timeline-select-spacer" />
             <TimeRangeRail timeline={timeline} timezone={timezone} value={range} onChange={onRangeChange} />
           </div>
-          {timeline.lanes.map(lane => (
-            <div className="timeline-lane" key={lane.camera}>
-              <span title={cameraNames.get(lane.camera)}>{cameraNames.get(lane.camera)}</span>
-              <div className="timeline-track">
-                {lane.bins.map((count, i) => {
-                  const outside = Boolean(range && (i < range.start || i >= range.end));
-                  const hasEvent = Boolean(lane.events[i]);
-                  const className = [
-                    count ? 'filled' : '',
-                    count && hasEvent ? 'has-event' : '',
-                    count && outside ? 'outside-range' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ');
-                  return (
-                    <button
-                      type="button"
-                      key={i}
-                      className={className}
-                      aria-label={`${cameraNames.get(lane.camera)}, ${clock(timeline.start + i * timeline.bin_seconds, timezone)}, ${count} recordings`}
-                      title={`${clock(timeline.start + i * timeline.bin_seconds, timezone)} · ${count} recording${count === 1 ? '' : 's'}`}
-                      style={count && !outside ? {opacity: 0.45 + Math.min(count, 5) / 10} : undefined}
-                      disabled={!count || outside}
-                      onClick={() => {
-                        if (lane.first[i]) onChooseRecording(lane.first[i]!);
-                      }}
+          {timeline.lanes.map(lane => {
+            const markerPct =
+              selectedRecording &&
+              selectedRecording.camera_id === lane.camera &&
+              selectedRecording.start != null &&
+              selectedRecording.start >= timeline.start &&
+              selectedRecording.start <= timeline.end
+                ? ((selectedRecording.start - timeline.start) / (timeline.end - timeline.start)) * 100
+                : null;
+            return (
+              <div className="timeline-lane" key={lane.camera}>
+                <span title={cameraNames.get(lane.camera)}>{cameraNames.get(lane.camera)}</span>
+                <div className="timeline-track">
+                  {markerPct !== null && (
+                    <span
+                      className="timeline-playhead"
+                      style={{left: `${Math.max(0, Math.min(100, markerPct))}%`}}
+                      aria-hidden="true"
+                      title={`Selected clip · ${clock(selectedRecording?.start ?? null, timezone, true)}`}
                     />
-                  );
-                })}
+                  )}
+                  {lane.bins.map((count, i) => {
+                    const outside = Boolean(range && (i < range.start || i >= range.end));
+                    const hasEvent = Boolean(lane.events[i]);
+                    const kindMap = lane.event_kinds?.[i];
+                    const kindBreakdown = kindMap
+                      ? Object.entries(kindMap)
+                          .sort((a, b) => b[1] - a[1])
+                          .map(([k, n]) => `${n} ${labels[k] || k}`)
+                          .join(', ')
+                      : '';
+                    const tooltip = `${clock(timeline.start + i * timeline.bin_seconds, timezone)} · ${count} recording${count === 1 ? '' : 's'}${kindBreakdown ? ` (${kindBreakdown})` : ''}`;
+                    const className = [
+                      count ? 'filled' : '',
+                      count && hasEvent ? 'has-event' : '',
+                      count && outside ? 'outside-range' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
+                    return (
+                      <button
+                        type="button"
+                        key={i}
+                        className={className}
+                        aria-label={`${cameraNames.get(lane.camera)}, ${tooltip}`}
+                        title={tooltip}
+                        style={count && !outside ? {opacity: 0.45 + Math.min(count, 5) / 10} : undefined}
+                        disabled={!count || outside}
+                        onClick={() => {
+                          if (lane.first[i]) onChooseRecording(lane.first[i]!);
+                        }}
+                      />
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
           {!timeline.lanes.length && <div className="timeline-empty">No timed recordings match these filters.</div>}
         </div>
       ) : (
@@ -1400,15 +1489,37 @@ function RecordingCard({
   );
 }
 
+const SPEED_OPTIONS = [0.5, 1, 1.5, 2, 4] as const;
+
 function Player({
   recording: r,
   timezone,
+  hasPrev,
+  hasNext,
+  onPrev,
+  onNext,
+  speed,
+  onSpeedChange,
+  autoAdvance,
+  onToggleAutoAdvance,
+  onToggleShortcuts,
+  onTell,
   onBookmark,
   onPrepared,
   onError,
 }: {
   recording: Recording;
   timezone: string;
+  hasPrev: boolean;
+  hasNext: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  speed: number;
+  onSpeedChange: (speed: number) => void;
+  autoAdvance: boolean;
+  onToggleAutoAdvance: () => void;
+  onToggleShortcuts: () => void;
+  onTell: (msg: string) => void;
   onBookmark: () => void;
   onPrepared: () => void;
   onError: (e: string) => void;
@@ -1433,6 +1544,12 @@ function Player({
     }
   }, [r.proxy]);
 
+  useEffect(() => {
+    if (video.current) {
+      video.current.playbackRate = speed;
+    }
+  }, [speed, playing]);
+
   const prepare = async () => {
     try {
       await api(`/recordings/${r.id}/prepare`, {method: 'POST'});
@@ -1443,14 +1560,106 @@ function Player({
     }
   };
 
-  function fullscreen() {
+  const fullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return;
+    }
     if (playing && video.current) {
       video.current.requestFullscreen().catch(() => {});
       return;
     }
     setPlaying(true);
     stage.current?.requestFullscreen().catch(() => {});
-  }
+  }, [playing]);
+
+  const captureFrame = () => {
+    const el = video.current;
+    if (!playing || !el || el.videoWidth === 0 || el.videoHeight === 0) {
+      onTell('Start playback first to capture a video frame.');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = el.videoWidth;
+    canvas.height = el.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+    const camSlug = r.camera_name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'camera';
+    const stamp = Math.round((r.start || Date.now() / 1000) + el.currentTime);
+    const iso = new Date(stamp * 1000).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    canvas.toBlob(blob => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${camSlug}-${iso}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onTell('Frame saved as PNG');
+    }, 'image/png');
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        onToggleShortcuts();
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        if (!playing) {
+          if (r.available) setPlaying(true);
+        } else if (video.current) {
+          if (video.current.paused) video.current.play().catch(() => {});
+          else video.current.pause();
+        }
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (!video.current) return;
+        e.preventDefault();
+        const delta = (e.shiftKey ? 15 : 5) * (e.key === 'ArrowLeft' ? -1 : 1);
+        video.current.currentTime = Math.max(0, Math.min(video.current.duration || Infinity, video.current.currentTime + delta));
+      } else if (e.key === 'j' || e.key === 'J') {
+        if (hasPrev) {
+          e.preventDefault();
+          onPrev();
+        }
+      } else if (e.key === 'k' || e.key === 'K') {
+        if (hasNext) {
+          e.preventDefault();
+          onNext();
+        }
+      } else if (e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        onBookmark();
+      } else if (e.key === 'f' || e.key === 'F') {
+        if (r.available) {
+          e.preventDefault();
+          fullscreen();
+        }
+      } else if (e.key === '[' || e.key === ']') {
+        e.preventDefault();
+        const idx = SPEED_OPTIONS.indexOf(speed as (typeof SPEED_OPTIONS)[number]);
+        const nextIdx =
+          e.key === '[' ? Math.max(0, (idx === -1 ? 1 : idx) - 1) : Math.min(SPEED_OPTIONS.length - 1, (idx === -1 ? 1 : idx) + 1);
+        onSpeedChange(SPEED_OPTIONS[nextIdx]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [playing, r.available, hasPrev, hasNext, onPrev, onNext, onBookmark, fullscreen, speed, onSpeedChange, onToggleShortcuts]);
 
   const qualityLabel = [r.height ? `${r.height}p` : 'Original', r.video_codec?.toUpperCase()].filter(Boolean).join(' ');
 
@@ -1466,6 +1675,12 @@ function Player({
         posterAlt={`${r.camera_name} selected recording`}
         onPlay={() => setPlaying(true)}
         onError={() => setFailed(true)}
+        onLoadedMetadata={() => {
+          if (video.current) video.current.playbackRate = speed;
+        }}
+        onEnded={() => {
+          if (autoAdvance && hasNext) onNext();
+        }}
         placeholder={
           <>
             <Video size={40} />
@@ -1504,16 +1719,62 @@ function Player({
 
       <div className="player-toolbar">
         <div className="player-title">
+          <div className="clip-step-buttons">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Previous clip"
+              title="Previous clip (J)"
+              disabled={!hasPrev}
+              onClick={onPrev}
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Next clip"
+              title="Next clip (K)"
+              disabled={!hasNext}
+              onClick={onNext}
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
           <strong>{r.camera_name}</strong>
           <span>{duration(r.duration)}</span>
         </div>
         <div className="player-actions">
+          <select
+            className="speed-select"
+            aria-label="Playback speed"
+            title="Playback speed ([ / ])"
+            value={speed}
+            onChange={e => onSpeedChange(Number(e.target.value))}
+          >
+            {SPEED_OPTIONS.map(opt => (
+              <option key={opt} value={opt}>
+                {opt}×
+              </option>
+            ))}
+          </select>
+          {r.available && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Capture still frame"
+              title="Capture still frame (PNG)"
+              onClick={captureFrame}
+            >
+              <CameraIcon size={16} />
+            </button>
+          )}
           {r.available && <ShareControls recordingId={r.id} />}
           <button
             type="button"
             className={`icon-button ${r.bookmarked ? 'saved' : ''}`}
             aria-label={r.bookmarked ? 'Remove selected bookmark' : 'Bookmark selected recording'}
-            title={r.bookmarked ? 'Remove bookmark' : 'Bookmark recording'}
+            title={r.bookmarked ? 'Remove bookmark (B)' : 'Bookmark recording (B)'}
             onClick={onBookmark}
           >
             <Bookmark size={17} fill={r.bookmarked ? 'currentColor' : 'none'} />
@@ -1532,11 +1793,20 @@ function Player({
             type="button"
             className="icon-button"
             aria-label="Full screen"
-            title="Full screen"
+            title="Full screen (F)"
             onClick={fullscreen}
             disabled={!r.available}
           >
             <Maximize2 size={17} />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            onClick={onToggleShortcuts}
+          >
+            <CircleHelp size={16} />
           </button>
         </div>
       </div>
@@ -1547,22 +1817,28 @@ function Player({
             <Film size={14} />
             {r.proxy && !original ? 'Compatible playback copy' : 'Original recording'}
           </span>
-          {r.proxy ? (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => {
-                setOriginal(!original);
-                setFailed(false);
-              }}
-            >
-              {original ? 'Use compatible copy' : 'View original'}
-            </button>
-          ) : (
-            <button type="button" className="text-button" disabled={preparing} onClick={prepare}>
-              {preparing ? 'Preparing compatible copy…' : 'Prepare compatible copy'}
-            </button>
-          )}
+          <div className="playback-options-right">
+            <label className="auto-advance-toggle">
+              <input type="checkbox" checked={autoAdvance} onChange={onToggleAutoAdvance} />
+              <span>Auto-advance</span>
+            </label>
+            {r.proxy ? (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  setOriginal(!original);
+                  setFailed(false);
+                }}
+              >
+                {original ? 'Use compatible copy' : 'View original'}
+              </button>
+            ) : (
+              <button type="button" className="text-button" disabled={preparing} onClick={prepare}>
+                {preparing ? 'Preparing compatible copy…' : 'Prepare compatible copy'}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </section>

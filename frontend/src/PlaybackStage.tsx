@@ -8,6 +8,8 @@ type PlaybackStageProps = {
   posterAlt: string;
   onPlay: () => void;
   onError: () => void;
+  onEnded?: () => void;
+  onLoadedMetadata?: () => void;
   videoRef?: Ref<HTMLVideoElement>;
   stageRef?: Ref<HTMLDivElement>;
   available?: boolean;
@@ -24,6 +26,8 @@ export function PlaybackStage({
   posterAlt,
   onPlay,
   onError,
+  onEnded,
+  onLoadedMetadata,
   videoRef,
   stageRef,
   available = true,
@@ -46,6 +50,8 @@ export function PlaybackStage({
           playsInline
           preload="metadata"
           onError={onError}
+          onEnded={onEnded}
+          onLoadedMetadata={onLoadedMetadata}
         />
       ) : (
         <>
